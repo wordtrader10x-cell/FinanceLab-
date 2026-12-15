@@ -1,0 +1,12 @@
+node_modules/
+.vercel/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+.grok/
+.grok-status
+.node_modules.lock
+screenshots/
