@@ -13,7 +13,7 @@ type BudgetState = {
   transactions: Transaction[];
   goalCentsByMonth: Record<string, number>;
   initialized: boolean;
-  addTransaction: (draft: Draft) => void;
+  addTransaction: (draft: Draft) => string;
   updateTransaction: (id: string, draft: Draft) => void;
   removeTransaction: (id: string) => void;
   setMonthGoal: (month: string, cents: number) => void;
@@ -38,10 +38,13 @@ export const useBudget = create<BudgetState>()(
   persist(
     (set) => ({
       ...openingBooks(),
-      addTransaction: (draft) =>
+      addTransaction: (draft) => {
+        const id = crypto.randomUUID();
         set((state) => ({
-          transactions: [{ ...draft, id: crypto.randomUUID() }, ...state.transactions],
-        })),
+          transactions: [{ ...draft, id }, ...state.transactions],
+        }));
+        return id;
+      },
       updateTransaction: (id, draft) =>
         set((state) => ({
           transactions: state.transactions.map((transaction) =>

@@ -17,6 +17,9 @@ import {
   type Transaction,
 } from "@/lib/budget/model";
 import { goalForMonth, useBudget } from "@/lib/budget/store";
+import { deleteBudgetTransaction, importLocalBudget, initializeBudget, saveBudgetGoal, saveBudgetTransaction } from "@/lib/budget/server";
+import { SignInGate, UserButton } from "@/lib/auth/gates";
+import { Link } from "@tanstack/react-router";
 
 type Filter = "all" | "income" | "expense";
 
@@ -25,14 +28,59 @@ function sum(transactions: Transaction[], kind: Transaction["kind"]) {
 }
 
 export function BudgetApp() {
-  useEffect(() => {
-    void useBudget.persist.rehydrate();
-  }, []);
+  return (
+    <SignInGate fallback={<AccountRequired />}>
+      <Planner />
+    </SignInGate>
+  );
+}
 
-  return <Planner />;
+function AccountRequired() {
+  return (
+    <main className="grid min-h-screen place-items-center bg-paper px-5 text-ink">
+      <section className="w-full max-w-md rounded-panel border border-line bg-sheet p-7 text-center">
+        <p className="font-display text-3xl">FinanceLab</p>
+        <h1 className="mt-4 text-xl font-semibold">Entre para acessar suas finanças</h1>
+        <p className="mt-2 text-sm text-muted">Crie uma conta ou entre para manter lançamentos e metas sincronizados entre seus dispositivos.</p>
+        <Link to="/login" className="mt-6 inline-flex h-11 items-center justify-center rounded-control bg-accent px-5 font-semibold text-white">Entrar ou criar conta</Link>
+      </section>
+    </main>
+  );
 }
 
 function Planner() {
+  const [syncMessage, setSyncMessage] = useState("Carregando seus dados…");
+  const [isLoading, setIsLoading] = useState(true);
+  const [showImportPrompt, setShowImportPrompt] = useState(false);
+  const [importError, setImportError] = useState("");
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        await useBudget.persist.rehydrate();
+        const remote = await initializeBudget();
+        if (!active) return;
+        if (remote.transactions.length > 0 || Object.keys(remote.goals).length > 0) {
+          useBudget.setState({
+            transactions: remote.transactions,
+            goalCentsByMonth: remote.goals,
+            initialized: true,
+          });
+          setSyncMessage("Conta sincronizada");
+        } else {
+          setShowImportPrompt(true);
+          setSyncMessage("Conta sem lançamentos");
+        }
+        setIsLoading(false);
+      } catch (error) {
+        if (!active) return;
+        setSyncMessage(error instanceof Error ? "Não foi possível sincronizar. Verifique sua conexão." : "Falha na sincronização.");
+        setIsLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
   const transactions = useBudget((state) => state.transactions);
   const goals = useBudget((state) => state.goalCentsByMonth);
   const addTransaction = useBudget((state) => state.addTransaction);
@@ -83,6 +131,7 @@ function Planner() {
       return;
     }
     setMonthGoal(month, cents);
+    void saveBudgetGoal({ data: { month, cents } }).then(() => setSyncMessage("Conta sincronizada")).catch(() => setSyncMessage("Alteração salva neste aparelho; sincronização pendente."));
     setEditingGoal(false);
   }
 
@@ -106,17 +155,53 @@ function Planner() {
             ? `Faltam ${formatBRL(goal - balance)} para cobrir a meta.`
             : "O mês fechou no negativo. A meta ainda não começou.";
 
+  if (isLoading) {
+    return (
+      <main className="grid min-h-screen place-items-center bg-paper text-ink">
+        <p className="text-sm text-muted">Carregando seus dados financeiros…</p>
+      </main>
+    );
+  }
+
   let lastDay = "";
 
   return (
     <div className="min-h-screen bg-paper text-ink">
       <div className="h-1.5 bg-accent" />
       <main className="mx-auto grid max-w-6xl gap-6 px-4 pt-5 pb-28 sm:px-6 md:pb-10">
+        {showImportPrompt ? (
+          <section className="rounded-panel border border-line bg-sheet p-5">
+            <h2 className="font-semibold">Dados encontrados neste aparelho</h2>
+            <p className="mt-1 text-sm text-muted">A conta está vazia. Você pode importar os lançamentos locais para esta conta. A importação só acontece com sua confirmação.</p>
+            {importError ? <p role="alert" className="mt-2 text-sm text-expense">{importError}</p> : null}
+            <div className="mt-4 flex flex-wrap gap-2">
+              <Button onClick={() => {
+                const local = useBudget.getState();
+                void importLocalBudget({ data: { transactions: local.transactions, goals: local.goalCentsByMonth } })
+                  .then((remote) => {
+                    useBudget.setState({ transactions: remote.transactions, goalCentsByMonth: remote.goals, initialized: true });
+                    setShowImportPrompt(false);
+                    setSyncMessage("Conta sincronizada");
+                  })
+                  .catch((error) => setImportError(error instanceof Error ? error.message : "Não foi possível importar os dados."));
+              }}>Importar dados locais</Button>
+              <Button variant="secondary" onClick={() => {
+                const month = currentMonthKey();
+                useBudget.setState({ transactions: [], goalCentsByMonth: { [month]: DEFAULT_GOAL_CENTS }, initialized: true });
+                void saveBudgetGoal({ data: { month, cents: DEFAULT_GOAL_CENTS } })
+                  .then(() => setSyncMessage("Conta sincronizada"))
+                  .catch(() => setSyncMessage("Não foi possível concluir a configuração da conta."));
+                setShowImportPrompt(false);
+              }}>Começar do zero</Button>
+            </div>
+          </section>
+        ) : null}
         <header className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <p className="font-display text-3xl leading-none tracking-tight">FinanceLab</p>
-            <p className="mt-1 text-sm text-muted">Orçamento do mês</p>
+            <p className="mt-1 text-sm text-muted">Orçamento do mês · {syncMessage}</p>
           </div>
+          <UserButton />
           <div className="flex w-full items-center justify-between sm:w-auto">
             <Button
               variant="ghost"
@@ -362,8 +447,7 @@ function Planner() {
         </section>
 
         <p className="text-sm text-muted">
-          A meta padrão é {formatBRL(DEFAULT_GOAL_CENTS)} até você definir a do mês. Os números ficam neste
-          navegador.
+          A meta padrão é {formatBRL(DEFAULT_GOAL_CENTS)} até você definir a do mês. Seus dados são vinculados à sua conta.
         </p>
       </main>
 
@@ -388,8 +472,13 @@ function Planner() {
           editing={editor && editor !== "new" ? editor : null}
           onCancel={() => setEditor(null)}
           onSubmit={(draft) => {
-            if (editor && editor !== "new") updateTransaction(editor.id, draft);
-            else addTransaction(draft);
+            if (editor && editor !== "new") {
+              updateTransaction(editor.id, draft);
+              void saveBudgetTransaction({ data: { ...draft, id: editor.id } }).then(() => setSyncMessage("Conta sincronizada")).catch(() => setSyncMessage("Alteração salva neste aparelho; sincronização pendente."));
+            } else {
+              const id = addTransaction(draft);
+              void saveBudgetTransaction({ data: { ...draft, id } }).then(() => setSyncMessage("Conta sincronizada")).catch(() => setSyncMessage("Alteração salva neste aparelho; sincronização pendente."));
+            }
             setEditor(null);
           }}
         />
@@ -408,7 +497,10 @@ function Planner() {
         }
         confirmLabel="Excluir"
         onConfirm={() => {
-          if (pendingDelete) removeTransaction(pendingDelete.id);
+          if (pendingDelete) {
+            removeTransaction(pendingDelete.id);
+            void deleteBudgetTransaction({ data: pendingDelete.id }).then(() => setSyncMessage("Conta sincronizada")).catch(() => setSyncMessage("Exclusão salva neste aparelho; sincronização pendente."));
+          }
           setPendingDelete(null);
         }}
       />
