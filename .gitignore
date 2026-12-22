@@ -10,3 +10,5 @@ dist/
 .grok-status
 .node_modules.lock
 screenshots/
+.vercel
+.env*

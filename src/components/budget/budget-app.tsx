@@ -196,30 +196,72 @@ function Planner() {
             </div>
           </section>
         ) : null}
-        <header className="flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="font-display text-3xl leading-none tracking-tight">FinanceLab</p>
-            <p className="mt-1 text-sm text-muted">Orçamento do mês · {syncMessage}</p>
+        <header className="flex flex-wrap items-center justify-between gap-5 border-b border-line pb-5">
+          <div className="flex min-w-0 items-center gap-4">
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-sheet">
+              <svg
+                viewBox="0 0 48 48"
+                className="size-8"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M7 15L15 23L24 7L33 23L41 15L37 36H11L7 15Z"
+                  fill="var(--color-accent)"
+                  stroke="var(--color-accent)"
+                  strokeWidth="1.5"
+                  strokeLinejoin="round"
+                />
+                <path d="M12 40H36" stroke="var(--color-accent)" strokeWidth="2" strokeLinecap="round"/>
+                <circle cx="7" cy="12" r="2.5" fill="var(--color-accent)"/>
+                <circle cx="24" cy="5" r="2.5" fill="var(--color-accent)"/>
+                <circle cx="41" cy="12" r="2.5" fill="var(--color-accent)"/>
+              </svg>
+            </div>
+
+            <div className="min-w-0 border-r border-line pr-4">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.18em]">
+                <span className="text-accent">IMPÉRIO</span>{" "}
+                <span className="text-ink">DIGITAL LAB</span>
+              </p>
+              <p className="mt-1 text-xs tracking-[0.12em] text-muted">
+                TECNOLOGIA · INTELIGÊNCIA · FINANÇAS
+              </p>
+            </div>
+
+            <div className="min-w-0">
+              <p className="font-display text-3xl leading-none tracking-tight">
+                <span className="text-accent">FINANCE</span><span className="text-ink">LAB</span>
+              </p>
+              <p className="mt-1 text-xs text-muted">
+                Orçamento do mês · {syncMessage}
+              </p>
+            </div>
           </div>
-          <UserButton />
-          <div className="flex w-full items-center justify-between sm:w-auto">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Mês anterior"
-              onClick={() => setMonth((current) => shiftMonth(current, -1))}
-            >
-              <ChevronLeft className="size-5" />
-            </Button>
-            <p className="min-w-44 text-center text-base font-semibold">{monthLabel(month)}</p>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Próximo mês"
-              onClick={() => setMonth((current) => shiftMonth(current, 1))}
-            >
-              <ChevronRight className="size-5" />
-            </Button>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <UserButton />
+            <div className="flex items-center gap-1 rounded-xl border border-line bg-sheet px-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Mês anterior"
+                onClick={() => setMonth((current) => shiftMonth(current, -1))}
+              >
+                <ChevronLeft className="size-5" />
+              </Button>
+              <p className="min-w-36 text-center text-sm font-semibold">
+                {monthLabel(month)}
+              </p>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Próximo mês"
+                onClick={() => setMonth((current) => shiftMonth(current, 1))}
+              >
+                <ChevronRight className="size-5" />
+              </Button>
+            </div>
           </div>
         </header>
 
@@ -239,9 +281,9 @@ function Planner() {
               </p>
             </div>
             <dl className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-panel border border-line bg-sheet">
-              <Stat label="Entradas" cents={income} />
-              <Stat label="Saídas" cents={expenses} />
-              <Stat label="Meta" cents={goal} />
+              <Stat label="Entradas" cents={income} tone="income" />
+              <Stat label="Saídas" cents={expenses} tone="expense" />
+              <Stat label="Meta" cents={goal} tone="accent" />
             </dl>
           </div>
 
@@ -508,11 +550,29 @@ function Planner() {
   );
 }
 
-function Stat({ label, cents }: { label: string; cents: number }) {
+function Stat({
+  label,
+  cents,
+  tone,
+}: {
+  label: string;
+  cents: number;
+  tone: "income" | "expense" | "accent";
+}) {
+  const valueColor = {
+    income: "text-income",
+    expense: "text-expense",
+    accent: "text-accent",
+  }[tone];
+
   return (
-    <div className="px-3 py-4 sm:px-5">
-      <dt className="text-sm text-muted">{label}</dt>
-      <dd className="mt-1 text-sm font-semibold tabular-nums sm:text-xl">{formatBRL(cents)}</dd>
+    <div className="min-w-0 px-3 py-4 sm:px-5">
+      <dt className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted sm:text-xs">
+        {label}
+      </dt>
+      <dd className={`mt-2 truncate text-sm font-bold tabular-nums tracking-tight sm:text-xl ${valueColor}`}>
+        {formatBRL(cents)}
+      </dd>
     </div>
   );
 }

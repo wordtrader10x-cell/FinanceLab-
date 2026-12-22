@@ -2,17 +2,17 @@
 
 @theme {
   --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Space Grotesk", "Segoe UI", sans-serif;
+  --font-display: Georgia, "Times New Roman", serif;
 
-  --color-paper: #050b16;
-  --color-sheet: #0b1424;
-  --color-ink: #e6f1ff;
-  --color-muted: #9aabc2;
-  --color-faint: #71839d;
-  --color-line: #1b2b42;
-  --color-line-strong: #29415f;
-  --color-accent: #19d3f3;
-  --color-accent-fg: #04121b;
+  --color-paper: #090909;
+  --color-sheet: #141414;
+  --color-ink: #f0e9d9;
+  --color-muted: #aaa397;
+  --color-faint: #81796b;
+  --color-line: #292929;
+  --color-line-strong: #49402f;
+  --color-accent: #c9a653;
+  --color-accent-fg: #17130a;
   --color-income: #35e0a1;
   --color-expense: #ff647c;
   --color-expense-fg: #fff;
@@ -28,7 +28,7 @@
   --text-figure--line-height: 1.05;
   --text-figure--letter-spacing: -0.03em;
 
-  --shadow-panel: 0 0 24px rgb(25 211 243 / 5%);
+  --shadow-panel: 0 0 24px rgb(201 166 83 / 7%);
   --ease-smooth: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -42,8 +42,8 @@
   body {
     margin: 0;
     background:
-      radial-gradient(ellipse at 15% 0%, rgb(0 153 204 / 12%), transparent 38%),
-      radial-gradient(ellipse at 90% 15%, rgb(25 211 243 / 6%), transparent 32%),
+      radial-gradient(ellipse at 15% 0%, rgb(201 166 83 / 7%), transparent 38%),
+      radial-gradient(ellipse at 90% 15%, rgb(201 166 83 / 4%), transparent 32%),
       var(--color-paper);
     color: var(--color-ink);
     font-family: var(--font-sans);
@@ -69,7 +69,7 @@
 @layer components {
   .dock {
     padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
-    background: rgb(5 11 22 / 94%);
+    background: rgb(9 9 9 / 96%);
     backdrop-filter: blur(16px);
   }
 
@@ -95,7 +95,7 @@
     color: var(--color-ink);
     padding: 1.5rem;
     padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
-    box-shadow: 0 0 35px rgb(25 211 243 / 8%);
+    box-shadow: 0 0 35px rgb(201 166 83 / 8%);
   }
 
   @media (min-width: 48rem) {
