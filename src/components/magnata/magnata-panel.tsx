@@ -3,14 +3,22 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { defaultDateForMonth, formatBRL, type Transaction } from "@/lib/budget/model";
 import {
+  completeLaunchClarification,
   freshListeningState,
   greetingAudioPath,
   launchCancelledReply,
+  launchClarificationReply,
+  launchCorrectedReply,
   launchDecision,
   launchRecordedReply,
+  launchUndoneReply,
+  parseLaunchClarification,
+  parseLaunchCorrection,
+  parseLaunchIntent,
   LISTENING_SILENCE_MS,
   MAGNATA_VOICE_RATE,
   nextListeningAction,
+  type LaunchClarification,
   type LaunchProposal,
   type ListeningState,
   type Treatment,
@@ -34,14 +42,26 @@ type Props = {
   expenseCents: number;
   balanceCents: number;
   /**
-   * Grava o lançamento confirmado pelo mesmo caminho do formulário:
-   * painel/saldo mudam na hora e devolve a sobra nova real do mês
+   * Grava o lançamento pelo mesmo caminho do formulário:
+   * painel/saldo mudam na hora e devolve id, sobra nova real do mês
    * exibido + se a sincronização com a conta concluiu.
    */
   onConfirmLaunch: (draft: Omit<Transaction, "id">) => {
+    id: string;
     balanceCents: number;
     synced: Promise<boolean>;
   };
+  /** Corrige (ex.: tipo errado) um lançamento já gravado, de verdade. */
+  onUpdateLaunch: (
+    id: string,
+    draft: Omit<Transaction, "id">,
+    previous: Omit<Transaction, "id">,
+  ) => { balanceCents: number; synced: Promise<boolean> };
+  /** Apaga um lançamento já gravado, de verdade. */
+  onRemoveLaunch: (
+    id: string,
+    draft: Omit<Transaction, "id">,
+  ) => { balanceCents: number; synced: Promise<boolean> };
 };
 
 type Attachment = { name: string; dataUrl: string };
@@ -56,7 +76,7 @@ async function shrinkImage(file: File): Promise<Attachment> {
   return { name: file.name, dataUrl: canvas.toDataURL("image/jpeg", 0.82) };
 }
 
-export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
+export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, onRemoveLaunch }: Props) {
   const [messages, setMessages] = useState<MagnataMessage[]>([]);
   const [treatment, setTreatment] = useState<Treatment>(() =>
     typeof window !== "undefined" && window.localStorage.getItem("magnata-treatment") === "madame"
@@ -73,6 +93,15 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
     proposalRef.current = next;
     setProposalState(next);
   }, []);
+  // Pergunta única quando falta valor ou tipo; resposta grava direto.
+  const clarificationRef = useRef<LaunchClarification | null>(null);
+  // Último lançamento gravado pelo MAGNATA nesta sessão, para
+  // corrigir/desfazer falando ("errou, era entrada").
+  const lastLaunchRef = useRef<{
+    id: string;
+    proposal: LaunchProposal;
+    draft: Omit<Transaction, "id">;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
@@ -506,56 +535,143 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
     }
   }
 
-  /**
-   * Confirmação da proposta pendente — toque no botão OU "confirma"
-   * falado/digitado. Grava pelo mesmo caminho do formulário, no mês
-   * exibido no painel, e só então anuncia "lançado" com a sobra nova
-   * real. Sincronização que falhar/demorar é dita com honestidade:
-   * lançamento local fica, pendente aparece, nunca fingido.
-   */
-  async function confirmProposal(confirmMessage?: string) {
-    const pending = proposalRef.current;
-    if (!pending || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    stopListening();
-    setProposal(null);
-    if (confirmMessage) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `tmp-${Date.now()}`,
-          role: "user",
-          content: confirmMessage,
-          attachmentName: null,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-      setInput("");
-    }
-    const draft = {
-      kind: pending.kind,
-      amountCents: pending.amountCents,
-      categoryId: pending.categoryId,
-      note: pending.note,
-      date: defaultDateForMonth(month),
-    };
-    const { balanceCents: newBalance, synced } = onConfirmLaunch(draft);
-    const syncResult = await Promise.race([
-      synced,
-      new Promise<false>((resolve) => window.setTimeout(() => resolve(false), 8_000)),
+  function showUserMessage(content: string) {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `tmp-${Date.now()}-${Math.random()}`,
+        role: "user",
+        content,
+        attachmentName: null,
+        createdAt: new Date().toISOString(),
+      },
     ]);
-    const note = launchRecordedReply(
-      pending,
-      treatmentRef.current,
-      newBalance,
-      !syncResult,
-    );
-    if (confirmMessage) void recordMagnataNote({ data: { content: confirmMessage, role: "user" } }).catch(() => undefined);
+    setInput("");
+    void recordMagnataNote({ data: { content, role: "user" } }).catch(() => undefined);
+  }
+
+  async function finishLaunchNote(note: string) {
     await appendHistory("assistant", note);
     busyRef.current = false;
     setBusy(false);
     speak(note, () => startListeningRef.current());
+  }
+
+  /**
+   * Grava de verdade pelo mesmo caminho do formulário, no mês
+   * exibido, e só então anuncia "lançado" com a sobra nova real.
+   * Ordem explícita grava DIRETO, sem pedir confirmação (Paulo,
+   * 28/12/2026). Sincronização que falhar/demorar é dita com
+   * honestidade: lançamento local fica, pendente aparece.
+   */
+  async function recordLaunch(proposalToRecord: LaunchProposal, userMessage?: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    stopListening();
+    setProposal(null);
+    clarificationRef.current = null;
+    if (userMessage) showUserMessage(userMessage);
+    const draft = {
+      kind: proposalToRecord.kind,
+      amountCents: proposalToRecord.amountCents,
+      categoryId: proposalToRecord.categoryId,
+      note: proposalToRecord.note,
+      date: defaultDateForMonth(month),
+    };
+    const { id, balanceCents: newBalance, synced } = onConfirmLaunch(draft);
+    lastLaunchRef.current = { id, proposal: proposalToRecord, draft };
+    const syncResult = await Promise.race([
+      synced,
+      new Promise<false>((resolve) => window.setTimeout(() => resolve(false), 8_000)),
+    ]);
+    await finishLaunchNote(
+      launchRecordedReply(proposalToRecord, treatmentRef.current, newBalance, !syncResult),
+    );
+  }
+
+  /** Confirmação da proposta de imagem/comprovante: toque ou "confirma". */
+  async function confirmProposal(confirmMessage?: string) {
+    const pending = proposalRef.current;
+    if (!pending) return;
+    await recordLaunch(pending, confirmMessage);
+  }
+
+  /** Pergunta única por falta de valor/tipo; não grava nada ainda. */
+  async function askLaunchClarification(
+    pending: LaunchClarification,
+    userMessage: string,
+  ) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    stopListening();
+    clarificationRef.current = pending;
+    showUserMessage(userMessage);
+    await finishLaunchNote(launchClarificationReply(pending, treatmentRef.current));
+  }
+
+  /**
+   * "Errou, era entrada" / "desfaz esse lançamento": corrige ou apaga
+   * o último lançamento gravado pelo MAGNATA, pelo caminho real do
+   * painel, e anuncia a sobra nova. Sem último lançamento nesta
+   * sessão, diz com honestidade em vez de fingir correção.
+   */
+  async function correctLastLaunch(
+    correction: NonNullable<ReturnType<typeof parseLaunchCorrection>>,
+    userMessage: string,
+  ) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    stopListening();
+    showUserMessage(userMessage);
+    const last = lastLaunchRef.current;
+    if (!last) {
+      await finishLaunchNote(
+        `Não tenho um lançamento meu para corrigir agora, ${treatmentRef.current}. Na lista do painel, toque na lixeira do lançamento errado para excluir, ou no lápis para editar.`,
+      );
+      return;
+    }
+    if (correction.action === "undo") {
+      const { balanceCents: newBalance, synced } = onRemoveLaunch(last.id, last.draft);
+      lastLaunchRef.current = null;
+      const syncResult = await Promise.race([
+        synced,
+        new Promise<false>((resolve) => window.setTimeout(() => resolve(false), 8_000)),
+      ]);
+      await finishLaunchNote(
+        launchUndoneReply(last.proposal, treatmentRef.current, newBalance, !syncResult),
+      );
+      return;
+    }
+    if (correction.kind === last.proposal.kind) {
+      await finishLaunchNote(
+        `Esse lançamento já está como ${correction.kind === "income" ? "entrada" : "saída"}, ${treatmentRef.current}. Não mudei nada.`,
+      );
+      return;
+    }
+    const corrected: LaunchProposal = {
+      ...last.proposal,
+      kind: correction.kind,
+      categoryId: correction.kind === "income" ? "outros-entrada" : "outros-saida",
+      note:
+        last.proposal.note === "Entrada" || last.proposal.note === "Gasto"
+          ? correction.kind === "income"
+            ? "Entrada"
+            : "Gasto"
+          : last.proposal.note,
+    };
+    const draft = { ...last.draft, kind: corrected.kind, categoryId: corrected.categoryId, note: corrected.note };
+    const { balanceCents: newBalance, synced } = onUpdateLaunch(last.id, draft, last.draft);
+    lastLaunchRef.current = { id: last.id, proposal: corrected, draft };
+    const syncResult = await Promise.race([
+      synced,
+      new Promise<false>((resolve) => window.setTimeout(() => resolve(false), 8_000)),
+    ]);
+    await finishLaunchNote(
+      launchCorrectedReply(corrected, treatmentRef.current, newBalance, !syncResult),
+    );
   }
 
   /** Cancelamento falado/digitado ou no botão: nada é lançado. */
@@ -600,6 +716,52 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
       }
       if (decision === "cancel") {
         await cancelProposal(message);
+        return;
+      }
+    }
+    if (!attachment && message) {
+      // Correção/desfazer do último lançamento gravado.
+      const correction = parseLaunchCorrection(message);
+      if (correction && !proposalRef.current) {
+        await correctLastLaunch(correction, message);
+        return;
+      }
+      // Resposta à pergunta única (valor ou tipo que faltava).
+      if (clarificationRef.current) {
+        if (launchDecision(message) === "cancel") {
+          clarificationRef.current = null;
+          busyRef.current = true;
+          setBusy(true);
+          stopListening();
+          showUserMessage(message);
+          await finishLaunchNote(launchCancelledReply(treatmentRef.current));
+          return;
+        }
+        const completed = completeLaunchClarification(clarificationRef.current, message);
+        if (completed.proposal) {
+          await recordLaunch(completed.proposal, message);
+          return;
+        }
+        // Ainda falta o outro dado: pergunta só ele, uma vez.
+        if (
+          completed.pending.kind !== clarificationRef.current.kind ||
+          completed.pending.amountCents !== clarificationRef.current.amountCents
+        ) {
+          await askLaunchClarification(completed.pending, message);
+          return;
+        }
+        clarificationRef.current = null;
+      }
+      // Ordem explícita com tipo e valor: grava direto, sem questionar.
+      const direct = parseLaunchIntent(message);
+      if (direct?.direct) {
+        await recordLaunch(direct, message);
+        return;
+      }
+      // Falta valor ou tipo de verdade: pergunta uma vez, curto.
+      const clarification = parseLaunchClarification(message);
+      if (clarification) {
+        await askLaunchClarification(clarification, message);
         return;
       }
     }

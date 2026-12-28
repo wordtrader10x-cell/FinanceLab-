@@ -40,6 +40,13 @@ export type LaunchProposal = {
   amountCents: number;
   categoryId: string;
   note: string;
+  /**
+   * Ordem explícita do usuário ("lança uma entrada de trezentos",
+   * "recebi trezentos"): o painel grava direto e anuncia a sobra,
+   * sem pedir confirmação (Paulo, 28/12/2026: "agir sozinho").
+   * Só proposta vinda de imagem/comprovante espera confirmação.
+   */
+  direct: boolean;
 };
 
 const EXPENSE_HINTS: Array<[RegExp, string]> = [
@@ -195,47 +202,210 @@ function parseNumericAmountCents(t: string): number | null {
   return candidates[0].cents;
 }
 
-const EXPENSE_INTENT = /\b(lanca|lance|lancar|registra|registre|anota|anote|gastei|paguei|comprei|gasto|saida|despesa)\b/;
-const INCOME_INTENT = /\b(recebi|entrou|ganhei|entrada|recebimento)\b/;
+// Verbo genérico NÃO decide o tipo: quem decide é a palavra explícita
+// "entrada"/"saída" (defeito 28/12/2026: "lança uma entrada de
+// trezentos" virou saída porque "lança" estava na lista de saída).
+const GENERIC_LAUNCH =
+  /\b(lanca|lance|lancar|lancamento|registra|registre|registrar|anota|anote|anotar|grava|grave|gravar|coloca|coloque|colocar|adiciona|adicione|adicionar)\b|\b(faz|fazer|manda|mandar|quero|preciso)\b[^.!?]*\blancamento\b/;
+const EXPLICIT_INCOME = /\b(entrada|recebimento)\b/;
+const EXPLICIT_EXPENSE = /\b(saida|despesa|gasto)\b/;
+const INCOME_VERB = /\b(recebi|entrou|ganhei|receber|recebendo)\b/;
+const EXPENSE_VERB = /\b(gastei|paguei|comprei|gastar|pagar|comprar)\b/;
+
+/** Tipo dito com todas as letras; negação ("não é saída, é entrada") não conta. */
+export function explicitLaunchKind(text: string): Kind | null {
+  const t = normalize(text)
+    .replace(/\bnao (e|era|foi) (uma )?(entrada|recebimento)\b/g, "")
+    .replace(/\bnao (e|era|foi) (uma )?(saida|despesa|gasto)\b/g, "");
+  const income = EXPLICIT_INCOME.test(t);
+  const expense = EXPLICIT_EXPENSE.test(t);
+  if (income === expense) return null;
+  return income ? "income" : "expense";
+}
+
+export function parseLaunchAmountCents(text: string): number | null {
+  const t = normalize(text);
+  return parseNumericAmountCents(t) ?? parseSpokenAmountCents(t);
+}
+
+function launchKindFromText(t: string): Kind | null {
+  const explicit = explicitLaunchKind(t);
+  if (explicit) return explicit;
+  const incomeVerb = INCOME_VERB.test(t);
+  const expenseVerb = EXPENSE_VERB.test(t);
+  if (incomeVerb !== expenseVerb) return incomeVerb ? "income" : "expense";
+  if (incomeVerb && expenseVerb) return null;
+  const incomeHint = INCOME_HINTS.some(([re]) => re.test(t));
+  const expenseHint = EXPENSE_HINTS.some(([re]) => re.test(t));
+  if (incomeHint !== expenseHint) return incomeHint ? "income" : "expense";
+  return null;
+}
+
+function isLaunchQuestion(t: string): boolean {
+  return (
+    /^(quanto|qual|quais|quando|onde|como|por ?que|quem)\b/.test(t.trim()) ||
+    /\b(se eu|caso eu|queria saber|me diz se|sera que)\b/.test(t)
+  );
+}
+
+function launchNote(text: string, kind: Kind): string {
+  const noteMatch = text.match(/(?:no|na|em|de|do|da)\s+([a-záéíóúâêôãõç][a-záéíóúâêôãõç ]{1,40})$/i);
+  let note = (noteMatch?.[1] ?? "").trim();
+  // "mercado e vinte na farmácia": a nota é só o primeiro lugar.
+  note = note.split(/\s+e\s+(?=\d|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|dez|onze|doze|treze|quatorze|quinze|cem|cento|mil\b)/i)[0].trim();
+  note = note.replace(/\s+(reais|real|centavos?)$/i, "").trim().slice(0, 80);
+  // "entrada de trezentos": o valor por extenso não é descrição.
+  const normalizedNote = normalize(note);
+  const noteWords = normalizedNote.split(/[^a-z]+/).filter(Boolean);
+  const onlyAmountOrKind =
+    noteWords.length > 0 &&
+    noteWords.every(
+      (word) =>
+        word in NUMBER_WORDS ||
+        ["e", "mil", "milhao", "milhoes", "reais", "real", "centavos", "centavo", "entrada", "saida", "gasto", "despesa", "recebimento", "uma", "um", "de", "do", "da", "no", "na", "em"].includes(word),
+    );
+  if (!note || onlyAmountOrKind) note = kind === "income" ? "Entrada" : "Gasto";
+  return note.charAt(0).toUpperCase() + note.slice(1);
+}
+
+function buildLaunchProposal(text: string, kind: Kind, amountCents: number): LaunchProposal {
+  const t = normalize(text);
+  const hints = kind === "income" ? INCOME_HINTS : EXPENSE_HINTS;
+  const categoryId =
+    hints.find(([re]) => re.test(t))?.[1] ??
+    (kind === "income" ? "outros-entrada" : "outros-saida");
+  return { kind, amountCents, categoryId, note: launchNote(text, kind), direct: true };
+}
 
 /**
- * Entende "lança um gasto de 50 no mercado", "cinquenta reais no
- * mercado", "50 no mercado" e "recebi 1.200 de um cliente".
- * Só PROPÕE: quem grava é o FinanceLab, depois da confirmação
- * (falada ou no toque) do usuário.
+ * Entende a ordem e já devolve pronta para GRAVAR DIRETO:
+ * "lança uma entrada de trezentos" (entrada, nunca saída),
+ * "registra uma saída de cinquenta", "anota um gasto de 50 no
+ * mercado", "recebi trezentos", "entrou 300", "50 no mercado".
+ * Tipo explícito vence o verbo genérico nos dois sentidos.
+ * Sem valor ou sem tipo entendível devolve null — aí pergunta uma
+ * vez (parseLaunchClarification), nunca inventa nem questiona à toa.
  */
 export function parseLaunchIntent(text: string): LaunchProposal | null {
   const t = normalize(text);
-  // Sem verbo, só propõe no formato falado "50 no mercado" /
+  if (isLaunchQuestion(t)) return null;
+  // Sem verbo, só lança no formato falado "50 no mercado" /
   // "cinquenta reais na farmácia" — menção solta a "conta" não lança.
   const hasExpenseHint =
     EXPENSE_HINTS.some(([re]) => re.test(t)) &&
     /(\d|reais?|centavos?)\s+(no|na|em|de|do|da|pro|pra|para)\s+/.test(t);
-  const isExpense = EXPENSE_INTENT.test(t) || hasExpenseHint;
-  const isIncome = INCOME_INTENT.test(t);
-  if (!isExpense && !isIncome) return null;
+  const hasIntent =
+    GENERIC_LAUNCH.test(t) ||
+    EXPLICIT_INCOME.test(t) ||
+    EXPLICIT_EXPENSE.test(t) ||
+    INCOME_VERB.test(t) ||
+    EXPENSE_VERB.test(t) ||
+    hasExpenseHint;
+  if (!hasIntent) return null;
 
-  const amountCents = parseNumericAmountCents(t) ?? parseSpokenAmountCents(t);
+  const kind = launchKindFromText(t);
+  if (!kind) return null;
+  const amountCents = parseLaunchAmountCents(text);
   if (!amountCents) return null;
+  return buildLaunchProposal(text, kind, amountCents);
+}
 
-  const kind: Kind = isIncome && !EXPENSE_INTENT.test(t) ? "income" : "expense";
+export type LaunchClarification = {
+  kind: Kind | null;
+  amountCents: number | null;
+  categoryId: string | null;
+  note: string | null;
+};
+
+/**
+ * Ordem de lançar com informação faltando de verdade: sem valor
+ * ("lança uma entrada") ou sem tipo ("lança trezentos"). O painel
+ * pergunta UMA vez, curto, e com a resposta grava direto.
+ */
+export function parseLaunchClarification(text: string): LaunchClarification | null {
+  const t = normalize(text);
+  if (isLaunchQuestion(t) || parseLaunchIntent(text)) return null;
+  const hasIntent =
+    GENERIC_LAUNCH.test(t) ||
+    EXPLICIT_INCOME.test(t) ||
+    EXPLICIT_EXPENSE.test(t) ||
+    INCOME_VERB.test(t) ||
+    EXPENSE_VERB.test(t);
+  if (!hasIntent) return null;
+  const kind = launchKindFromText(t);
+  const amountCents = parseLaunchAmountCents(text);
+  if (kind && amountCents) return null;
   const hints = kind === "income" ? INCOME_HINTS : EXPENSE_HINTS;
-  const categoryId = hints.find(([re]) => re.test(t))?.[1] ?? (kind === "income" ? "outros-entrada" : "outros-saida");
+  return {
+    kind,
+    amountCents,
+    categoryId: hints.find(([re]) => re.test(t))?.[1] ?? null,
+    note: kind ? launchNote(text, kind) : null,
+  };
+}
 
-  const noteMatch = text.match(/(?:no|na|em|de|do|da)\s+([a-záéíóúâêôãõç][a-záéíóúâêôãõç ]{1,40})$/i);
-  let note = (noteMatch?.[1] ?? (kind === "income" ? "Entrada" : "Gasto")).trim();
-  // "mercado e vinte na farmácia": a nota é só o primeiro lugar.
-  note = note.split(/\s+e\s+(?=\d|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|dez|onze|doze|treze|quatorze|quinze|cem|cento|mil\b)/i)[0].trim();
-  note = note.replace(/\s+(reais|real|centavos?)$/i, "").trim().slice(0, 80);
-  if (!note) note = kind === "income" ? "Entrada" : "Gasto";
-  return { kind, amountCents, categoryId, note: note.charAt(0).toUpperCase() + note.slice(1) };
+/** Resposta curta à pergunta única: "entrada", "trezentos", "50". */
+export function completeLaunchClarification(
+  pending: LaunchClarification,
+  answer: string,
+): { proposal: LaunchProposal | null; pending: LaunchClarification } {
+  const kind = pending.kind ?? explicitLaunchKind(answer) ?? launchKindFromText(normalize(answer));
+  const amountCents = pending.amountCents ?? parseLaunchAmountCents(answer);
+  const next: LaunchClarification = { ...pending, kind, amountCents };
+  if (!kind || !amountCents) return { proposal: null, pending: next };
+  const proposal = buildLaunchProposal(answer, kind, amountCents);
+  if (pending.categoryId) proposal.categoryId = pending.categoryId;
+  else if (!INCOME_HINTS.concat(EXPENSE_HINTS).some(([re]) => re.test(normalize(answer))))
+    proposal.categoryId = kind === "income" ? "outros-entrada" : "outros-saida";
+  if (pending.note && pending.note !== "Entrada" && pending.note !== "Gasto")
+    proposal.note = pending.note;
+  else if (proposal.note === "Entrada" || proposal.note === "Gasto")
+    proposal.note = kind === "income" ? "Entrada" : "Gasto";
+  return { proposal, pending: next };
+}
+
+export function launchClarificationReply(
+  pending: LaunchClarification,
+  treatment: Treatment,
+): string {
+  if (!pending.kind && pending.amountCents)
+    return `Ainda não lancei nada, ${treatment}. Esses ${formatBRL(pending.amountCents)} são entrada ou saída?`;
+  if (pending.kind && !pending.amountCents)
+    return `Ainda não lancei nada, ${treatment}. Quanto foi essa ${pending.kind === "income" ? "entrada" : "saída"}?`;
+  return `Ainda não lancei nada, ${treatment}. É entrada ou saída, e quanto foi?`;
 }
 
 /** Pediu para lançar, mas sem valor entendível: perguntar, nunca inventar. */
 export function launchIntentMissingAmount(text: string): boolean {
-  const t = normalize(text);
-  if (!EXPENSE_INTENT.test(t) && !INCOME_INTENT.test(t)) return false;
-  return parseLaunchIntent(text) === null;
+  const pending = parseLaunchClarification(text);
+  return pending !== null && pending.amountCents === null;
+}
+
+export type LaunchCorrection =
+  | { action: "flip"; kind: Kind }
+  | { action: "undo" }
+  | null;
+
+/**
+ * Correção falada do último lançamento já gravado: "errou, era
+ * entrada", "corrige, era saída", "desfaz esse lançamento".
+ */
+export function parseLaunchCorrection(text: string): LaunchCorrection {
+  const t = normalize(text).replace(/[.!?,;:]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!t || t.length > 90) return null;
+  if (
+    /\b(desfaz|desfazer|apaga|apagar|remove|remover|exclui|excluir|cancela|cancelar)\b/.test(t) &&
+    /\b(esse|este|ultimo|o|a)? ?(lancamento|entrada|saida|gasto)\b/.test(t)
+  )
+    return { action: "undo" };
+  if (/^(desfaz|desfazer)$/.test(t)) return { action: "undo" };
+  const kind = explicitLaunchKind(t);
+  if (
+    kind &&
+    /\b(errou|errado|corrige|corrigir|correcao|era|nao e|troca|trocar|muda|mudar|inverte|inverter)\b/.test(t)
+  )
+    return { action: "flip", kind };
+  return null;
 }
 
 export type LaunchDecision = "confirm" | "cancel" | null;
@@ -266,7 +436,7 @@ export function launchDecision(text: string): LaunchDecision {
   return null;
 }
 
-/** Proposta falada: espera o "confirma" falado ou o toque, sem fachada. */
+/** Proposta de imagem/comprovante: essa sim espera o "confirma" ou o toque. */
 export function launchProposalReply(proposal: LaunchProposal, treatment: Treatment): string {
   const kindLabel = proposal.kind === "expense" ? "saída" : "entrada";
   return `Posso lançar a ${kindLabel} de ${formatBRL(proposal.amountCents)} em ${proposal.note}, ${treatment}? Fala "confirma" ou "cancela", ou toca em Confirmar lançamento.`;
@@ -294,14 +464,41 @@ export function launchCancelledReply(treatment: Treatment): string {
   return `Cancelado, ${treatment}. Não lancei nada.`;
 }
 
+/** Correção do último lançamento, só depois de gravar a correção. */
+export function launchCorrectedReply(
+  proposal: LaunchProposal,
+  treatment: Treatment,
+  balanceCents: number,
+  syncPending = false,
+): string {
+  const kindLabel = proposal.kind === "expense" ? "saída" : "entrada";
+  const base = `Corrigido, ${treatment}: agora é ${kindLabel} de ${formatBRL(proposal.amountCents)} em ${proposal.note}. A sobra do mês agora é ${formatBRL(balanceCents)}.`;
+  return syncPending
+    ? `${base} Está salvo neste aparelho; a sincronização ficou pendente.`
+    : base;
+}
+
+export function launchUndoneReply(
+  proposal: LaunchProposal,
+  treatment: Treatment,
+  balanceCents: number,
+  syncPending = false,
+): string {
+  const kindLabel = proposal.kind === "expense" ? "saída" : "entrada";
+  const base = `Desfeito, ${treatment}: apaguei a ${kindLabel} de ${formatBRL(proposal.amountCents)} em ${proposal.note}. A sobra do mês agora é ${formatBRL(balanceCents)}.`;
+  return syncPending
+    ? `${base} Está salvo neste aparelho; a sincronização ficou pendente.`
+    : base;
+}
+
 /** Confirmação sem proposta pendente: honesto, nada foi lançado. */
 export function launchNothingPendingReply(treatment: Treatment): string {
-  return `Não tenho nenhum lançamento esperando confirmação agora, ${treatment}. Ainda não lancei nada. Me diga o valor e onde foi, que eu proponho e ${treatment === "madame" ? "a senhora" : "o senhor"} confirma.`;
+  return `Ainda não lancei nada, ${treatment}. Me diga o tipo e o valor — por exemplo, "lança uma entrada de trezentos" — que eu lanço na hora.`;
 }
 
 /**
  * O cérebro/local NUNCA pode afirmar que lançou: quem grava é o
- * FinanceLab após a confirmação, e só ele anuncia "lançado".
+ * FinanceLab depois de gravar, e só ele anuncia "lançado".
  * (Defeito 28/12/2026: "ele fala que lançou, mas não lançou nada".)
  */
 export function claimsLaunchRecorded(text: string): boolean {
@@ -330,7 +527,7 @@ export function capabilitiesAnswer(treatment: Treatment): string {
   return (
     `Aqui no FinanceLab eu posso, ${treatment}: conversar por voz em ligação e responder dúvidas; ` +
     `dizer quanto entrou, saiu, sobra e como está a meta, com os números reais da sua conta; ` +
-    `lançar entrada ou gasto por voz ou texto, sempre pedindo sua confirmação antes de gravar; ` +
+    `lançar entrada ou gasto por voz ou texto na hora em que o senhor mandar, sem ficar pedindo confirmação; ` +
     `ler imagem ou comprovante que o senhor anexar e descrever o que tem nela; ` +
     `na loja, ler QR Code e código de barras para cadastrar produto, controlar estoque, vender baixando o estoque e gerar QR Pix na sua chave; ` +
     `na caderneta de fiado, anotar quem deve, quanto e desde quando, e preparar a cobrança educada no WhatsApp com Pix direto na sua chave, sem segurar dinheiro; ` +
@@ -409,7 +606,7 @@ export function localButlerReply(
   const t = normalize(text);
   const pronome = treatment === "madame" ? "a senhora" : "o senhor";
   if (/(quem e voce|seu nome|voce e o magnata)/.test(t)) {
-    return `Sou o MAGNATA, ${treatment}, o mordomo do seu FinanceLab. Cuido das entradas, saídas, sobra e meta, e lanço o que ${pronome} mandar — sempre confirmando antes de gravar.`;
+    return `Sou o MAGNATA, ${treatment}, o mordomo do seu FinanceLab. Cuido das entradas, saídas, sobra e meta, e lanço o que ${pronome} mandar, na hora.`;
   }
   if (isCapabilityQuestion(text) || /(o que voce faz|como voce ajuda|o que posso (pedir|falar))/.test(t)) {
     return capabilitiesAnswer(treatment);
@@ -432,7 +629,7 @@ export function localButlerReply(
     return `Logo abaixo de mim há o cartão "Conectar banco (Open Finance)", ${treatment}. A senha do banco nunca passa por aqui: a autorização é feita no banco, e ${pronome} pode revogar quando quiser.`;
   }
   if (/(foto|print|comprovante|boleto|imagem)/.test(t)) {
-    return `Pode anexar a foto ou o print pelo clipe aqui embaixo, ${treatment}. Se eu não conseguir ler o valor, ${pronome} me diz o valor e a descrição que eu proponho o lançamento para confirmar.`;
+    return `Pode anexar a foto ou o print pelo clipe aqui embaixo, ${treatment}. Se eu não conseguir ler o valor, ${pronome} me diz o valor e a descrição que eu lanço na hora.`;
   }
   if (/(fala comigo|conversa comigo|fale comigo|to aqui|estou aqui|ta ai|esta ai|me ouve|me escuta)/.test(t)) {
     return summary.transactionCount === 0
@@ -442,7 +639,7 @@ export function localButlerReply(
   if (/(fala|fale|conta|conte).*(piada|algo|alguma coisa)/.test(t)) {
     return `Com prazer, ${treatment}: dinheiro sem controle é visita que chega sem avisar e fica para o jantar. Comigo por aqui, ele pelo menos avisa quanto sobra.`;
   }
-  return `Entendi, ${treatment}. Me conte um pouco mais do que ${pronome} quer, que eu respondo na hora. Se for do dinheiro: quanto entrou, saiu e sobra eu já sei; lançamento eu proponho e ${pronome} confirma.`;
+  return `Entendi, ${treatment}. Me conte um pouco mais do que ${pronome} quer, que eu respondo na hora. Se for do dinheiro: quanto entrou, saiu e sobra eu já sei; lançamento eu faço na hora em que ${pronome} mandar.`;
 }
 
 export type ButlerVoiceChoice = { name: string; lang: string; pitch: number; rate: number };

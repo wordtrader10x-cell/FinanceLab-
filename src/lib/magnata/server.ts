@@ -42,9 +42,11 @@ import { todayISO } from "@/lib/budget/model";
  * - Memória/histórico persistente por usuário em `magnata_messages`
  *   (migração 0003): sair e voltar não perde a conversa.
  * - Quem calcula entrada/saída/sobra é o FinanceLab (banco), nunca o modelo.
- * - Lançamento só é PROPOSTO aqui; gravar exige confirmação do usuário,
- *   falada ("confirma") ou no toque, executada pelo painel. Este chat
- *   nunca grava e nunca pode afirmar "lançado" (Paulo, 28/12/2026).
+ * - Ordem explícita de lançar (tipo + valor) é gravada DIRETO pelo
+ *   painel, sem pedir confirmação (Paulo, 28/12/2026: "agir
+ *   sozinho"); tipo explícito "entrada"/"saída" vence o verbo
+ *   genérico "lança". Este chat nunca grava e nunca pode afirmar
+ *   "lançado" — quem anuncia é o painel, depois de gravar.
  * - Cérebro de conversa geral: chave SÓ no servidor, variável
  *   `MAGNATA_API_KEY` (Groq) na Vercel — cliente nunca cola chave e a chave
  *   nunca vai no chat/código. Sem a variável, o app não quebra: responde o
@@ -255,12 +257,12 @@ async function askBrain(params: {
     "Você é o MAGNATA, assistente do FinanceLab, mordomo calmo e direto. Responda em português brasileiro, curto (1 a 3 frases), chamando o usuário de " + treatment + ".",
     "Números do dinheiro vêm SÓ deste resumo calculado pelo FinanceLab; nunca invente valor:",
     `Mês ${summary.month}: entradas ${formatBRL(summary.incomeCents)}, saídas ${formatBRL(summary.expenseCents)}, saldo ${formatBRL(summary.balanceCents)}, meta ${formatBRL(summary.goalCents)}, ${summary.transactionCount} lançamento(s).`,
-    "Você NÃO grava lançamento e NUNCA pode dizer que lançou, registrou ou gravou: quem grava é o FinanceLab depois que o usuário confirma falando ou tocando, e só ele anuncia o lançamento feito. Se pedirem para lançar, diga o valor e peça a confirmação falada. Se o usuário confirmar e não houver proposta sua nesta conversa, diga com honestidade que ainda não lançou nada e peça o valor e a descrição.",
+    "Você NÃO grava lançamento e NUNCA pode dizer que lançou, registrou ou gravou: ordem explícita com tipo e valor o FinanceLab grava direto no painel e só ele anuncia o lançamento feito, sem pedir confirmação. Se faltar tipo ou valor, pergunte uma vez, curto. Nunca confunda entrada com saída.",
     "Se houver imagem, DESCREVA primeiro o que você vê nela (objetos, texto, valores), de verdade, sem fingir. Se for comprovante/boleto, leia valor e descrição e proponha o lançamento pedindo confirmação; se não der para ler, diga que não conseguiu ler.",
     "Memória persistente: o histórico abaixo é a conversa real com este cliente. Retome de onde pararam, lembre os últimos passos e não peça para repetir o que já foi dito.",
     "Responda qualquer dúvida do cliente, não só finanças, como assistente pessoal financeiro.",
     "Responda a pergunta que foi feita. Não despeje os números do mês se o cliente não perguntou por eles; use os números só quando forem o assunto.",
-    "Capacidades reais de hoje (não invente função): conversa por voz em ligação; entradas, saídas, sobra e meta com números reais; lançar entrada/gasto por voz ou texto com confirmação; ler e descrever imagem/comprovante anexado; loja com QR Code/código de barras, estoque, venda com baixa e QR Pix na chave do usuário; caderneta de fiado com cobrança educada no WhatsApp e Pix direto na chave do usuário, sem segurar dinheiro; memória da conversa retomando de onde pararam. Open Finance está chegando e ainda não está ligado nesta conta: nunca finja conexão bancária. Voar por cima de outros apps é só no aplicativo instalado com permissões aceitas; na web, você fica dentro do FinanceLab.",
+    "Capacidades reais de hoje (não invente função): conversa por voz em ligação; entradas, saídas, sobra e meta com números reais; lançar entrada/gasto por voz ou texto na hora em que o usuário mandar, sem pedir confirmação; ler e descrever imagem/comprovante anexado; loja com QR Code/código de barras, estoque, venda com baixa e QR Pix na chave do usuário; caderneta de fiado com cobrança educada no WhatsApp e Pix direto na chave do usuário, sem segurar dinheiro; memória da conversa retomando de onde pararam. Open Finance está chegando e ainda não está ligado nesta conta: nunca finja conexão bancária. Voar por cima de outros apps é só no aplicativo instalado com permissões aceitas; na web, você fica dentro do FinanceLab.",
     "Não prometa ganho, não dê conselho de investimento como certeza, não peça senha nem chave.",
     screen ? `Tela visível do usuário: ${screen.screen}, mês ${screen.month}. Você enxerga essa tela; responda sobre ela sem pedir print.` : "",
     loja ? `Loja/fiado reais: ${loja.productCount} produto(s), ${formatBRL(loja.openFiadoCents)} a receber, vendas de hoje ${formatBRL(loja.soldTodayCents)}.` : "",
@@ -369,11 +371,12 @@ export const magnataChat = createServerFn({ method: "POST" })
     if (!reply) {
       proposal = parseLaunchIntent(data.message);
       if (proposal) {
-        // Ligação de verdade: propõe falando e espera o "confirma"
-        // falado (executado pelo painel) ou o toque no botão.
+        // Ordem explícita normalmente é gravada direto pelo painel
+        // antes de chegar aqui; se chegar, devolve a proposta para o
+        // painel executar — nunca afirma lançamento sem gravar.
         reply = launchProposalReply(proposal, treatment);
       } else if (launchIntentMissingAmount(data.message)) {
-        reply = `Ainda não lancei nada, ${treatment}. Quanto foi e onde foi? Eu proponho o valor e ${treatment === "madame" ? "a senhora" : "o senhor"} confirma falando.`;
+        reply = `Ainda não lancei nada, ${treatment}. Quanto foi?`;
       } else if (launchDecision(data.message) !== null) {
         // "Confirma"/"cancela" chegando aqui = não há proposta pendente
         // no painel (a pendente é executada lá, sem passar pelo cérebro).

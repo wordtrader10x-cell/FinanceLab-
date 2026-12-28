@@ -30,6 +30,12 @@ import {
   launchRecordedReply,
   launchCancelledReply,
   launchNothingPendingReply,
+  parseLaunchClarification,
+  completeLaunchClarification,
+  launchClarificationReply,
+  parseLaunchCorrection,
+  launchCorrectedReply,
+  launchUndoneReply,
   claimsLaunchRecorded,
   treatmentRequest,
   type FinanceSummary,
@@ -87,7 +93,7 @@ describe("MAGNATA — números só do FinanceLab", () => {
   });
 });
 
-describe("MAGNATA — proposta de lançamento (só com confirmação)", () => {
+describe("MAGNATA — ordem explícita grava direto, tipo certo", () => {
   it("propõe gasto com valor e categoria", () => {
     const proposal = parseLaunchIntent("lança um gasto de 50 no mercado");
     assert.equal(proposal?.kind, "expense");
@@ -139,6 +145,69 @@ describe("MAGNATA — proposta de lançamento (só com confirmação)", () => {
   });
 });
 
+describe("MAGNATA — entrada não vira saída; agir sem questionar (28/12/2026)", () => {
+  it("tipo explícito vence o verbo genérico, nos dois sentidos", () => {
+    const casos: Array<[string, string, number]> = [
+      ["lançamento de uma entrada de trezentos", "income", 30_000],
+      ["lança uma entrada de trezentos", "income", 30_000],
+      ["lança uma entrada de 300", "income", 30_000],
+      ["faz um lançamento de uma entrada de trezentos", "income", 30_000],
+      ["registra uma saída de cinquenta", "expense", 5_000],
+      ["lança uma saída de 300", "expense", 30_000],
+      ["anota um gasto de 50 no mercado", "expense", 5_000],
+      ["recebi trezentos", "income", 30_000],
+      ["entrou 300", "income", 30_000],
+    ];
+    for (const [fala, kind, cents] of casos) {
+      const proposal = parseLaunchIntent(fala);
+      assert.equal(proposal?.kind, kind, fala);
+      assert.equal(proposal?.amountCents, cents, fala);
+      // Ordem explícita: grava direto, sem pergunta de confirmação.
+      assert.equal(proposal?.direct, true, fala);
+    }
+    assert.equal(parseLaunchIntent("lança uma entrada de trezentos")?.note, "Entrada");
+    assert.equal(parseLaunchIntent("registra uma saída de cinquenta")?.note, "Gasto");
+    assert.equal(parseLaunchIntent("anota um gasto de 50 no mercado")?.note, "Mercado");
+  });
+  it("pergunta sobre lançamento não grava nada", () => {
+    assert.equal(parseLaunchIntent("quanto foi a entrada de 300?"), null);
+    assert.equal(parseLaunchIntent("qual foi a saída de cinquenta?"), null);
+  });
+  it("sem tipo ou sem valor pergunta uma vez; resposta grava direto", () => {
+    const semTipo = parseLaunchClarification("lança trezentos");
+    assert.equal(semTipo?.kind, null);
+    assert.equal(semTipo?.amountCents, 30_000);
+    assert.match(launchClarificationReply(semTipo!, "senhor"), /entrada ou saída\?/);
+    const completado = completeLaunchClarification(semTipo!, "entrada");
+    assert.equal(completado.proposal?.kind, "income");
+    assert.equal(completado.proposal?.amountCents, 30_000);
+    assert.equal(completado.proposal?.direct, true);
+
+    const semValor = parseLaunchClarification("lança uma entrada");
+    assert.equal(semValor?.kind, "income");
+    assert.equal(semValor?.amountCents, null);
+    assert.match(launchClarificationReply(semValor!, "senhor"), /Quanto foi essa entrada\?/);
+    const comValor = completeLaunchClarification(semValor!, "trezentos");
+    assert.equal(comValor.proposal?.kind, "income");
+    assert.equal(comValor.proposal?.amountCents, 30_000);
+
+    // Com tipo e valor não há pergunta nenhuma.
+    assert.equal(parseLaunchClarification("lança uma entrada de trezentos"), null);
+  });
+  it("correção e desfazer do último lançamento", () => {
+    assert.deepEqual(parseLaunchCorrection("errou, era entrada"), { action: "flip", kind: "income" });
+    assert.deepEqual(parseLaunchCorrection("corrige, era saída"), { action: "flip", kind: "expense" });
+    assert.deepEqual(parseLaunchCorrection("não era saída, era entrada"), { action: "flip", kind: "income" });
+    assert.deepEqual(parseLaunchCorrection("desfaz esse lançamento"), { action: "undo" });
+    assert.deepEqual(parseLaunchCorrection("apaga o último lançamento"), { action: "undo" });
+    assert.equal(parseLaunchCorrection("quanto sobra?"), null);
+    const entrada = parseLaunchIntent("lança uma entrada de trezentos")!;
+    assert.match(launchCorrectedReply(entrada, "senhor", 730_000), /^Corrigido, senhor: agora é entrada de R\$\s?300,00/);
+    assert.match(launchCorrectedReply(entrada, "senhor", 730_000), /sobra do mês agora é R\$\s?7\.300,00/);
+    assert.match(launchUndoneReply(entrada, "senhor", 700_000), /^Desfeito, senhor/);
+  });
+});
+
 describe("MAGNATA — confirmar falando grava; nunca diz lançado sem gravar", () => {
   it("entende confirmação falada/digitada", () => {
     for (const fala of ["confirma", "confirmo", "pode lançar", "sim", "lança aí", "pode gravar", "isso mesmo", "ok", "sim, confirma por favor"])
@@ -154,7 +223,7 @@ describe("MAGNATA — confirmar falando grava; nunca diz lançado sem gravar", (
     assert.equal(launchDecision("lança 50 no mercado"), null);
     assert.equal(launchDecision(""), null);
   });
-  it("proposta pede confirmação falada e não afirma lançamento", () => {
+  it("proposta de imagem pede confirmação e não afirma lançamento", () => {
     const proposal = parseLaunchIntent("lança cinquenta reais no mercado")!;
     const reply = launchProposalReply(proposal, "senhor");
     assert.match(reply, /Posso lançar a saída de R\$\s?50,00 em Mercado/);

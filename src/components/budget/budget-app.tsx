@@ -300,6 +300,42 @@ function Planner() {
                 setSyncMessage("Alteração salva neste aparelho; sincronização pendente.");
                 return false;
               });
+            return { id, balanceCents, synced };
+          }}
+          onUpdateLaunch={(id, draft, previous) => {
+            updateTransaction(id, draft);
+            const signed = (item: typeof draft) =>
+              item.date.startsWith(month)
+                ? item.kind === "income"
+                  ? item.amountCents
+                  : -item.amountCents
+                : 0;
+            const balanceCents = balance - signed(previous) + signed(draft);
+            const synced = saveBudgetTransaction({ data: { ...draft, id } })
+              .then(() => {
+                setSyncMessage("Conta sincronizada");
+                return true;
+              })
+              .catch(() => {
+                setSyncMessage("Alteração salva neste aparelho; sincronização pendente.");
+                return false;
+              });
+            return { balanceCents, synced };
+          }}
+          onRemoveLaunch={(id, draft) => {
+            removeTransaction(id);
+            const balanceCents = draft.date.startsWith(month)
+              ? balance - (draft.kind === "income" ? draft.amountCents : -draft.amountCents)
+              : balance;
+            const synced = deleteBudgetTransaction({ data: id })
+              .then(() => {
+                setSyncMessage("Conta sincronizada");
+                return true;
+              })
+              .catch(() => {
+                setSyncMessage("Exclusão salva neste aparelho; sincronização pendente.");
+                return false;
+              });
             return { balanceCents, synced };
           }}
         />
