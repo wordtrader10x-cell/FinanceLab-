@@ -33,7 +33,8 @@ export type Category = {
   icon: LucideIcon;
 };
 
-export const DEFAULT_GOAL_CENTS = 150_000;
+/** Conta nova começa zerada: sem meta até o usuário definir a dele. */
+export const DEFAULT_GOAL_CENTS = 0;
 export const MAX_CENTS = 1_000_000_000;
 
 export const expenseCategories: Category[] = [
@@ -133,89 +134,11 @@ export function parseMoneyToCents(raw: string, allowZero = false): number | null
   return cents;
 }
 
-export function makeSeed(now = new Date()): Transaction[] {
-  const month = currentMonthKey(now);
-  const day = (n: number) => `${month}-${String(n).padStart(2, "0")}`;
-  return [
-    {
-      id: "seed-salario",
-      kind: "income",
-      amountCents: 820_000,
-      categoryId: "salario",
-      note: "Salário mensal",
-      date: day(5),
-    },
-    {
-      id: "seed-freelance",
-      kind: "income",
-      amountCents: 145_000,
-      categoryId: "freelance",
-      note: "Projeto de identidade",
-      date: day(12),
-    },
-    {
-      id: "seed-aluguel",
-      kind: "expense",
-      amountCents: 240_000,
-      categoryId: "moradia",
-      note: "Aluguel",
-      date: day(5),
-    },
-    {
-      id: "seed-mercado",
-      kind: "expense",
-      amountCents: 86_000,
-      categoryId: "alimentacao",
-      note: "Mercado da semana",
-      date: day(7),
-    },
-    {
-      id: "seed-almoco",
-      kind: "expense",
-      amountCents: 32_000,
-      categoryId: "alimentacao",
-      note: "Almoço fora",
-      date: day(11),
-    },
-    {
-      id: "seed-transporte",
-      kind: "expense",
-      amountCents: 18_600,
-      categoryId: "transporte",
-      note: "Transporte por app",
-      date: day(9),
-    },
-    {
-      id: "seed-plano",
-      kind: "expense",
-      amountCents: 42_000,
-      categoryId: "saude",
-      note: "Plano de saúde",
-      date: day(6),
-    },
-    {
-      id: "seed-internet",
-      kind: "expense",
-      amountCents: 12_990,
-      categoryId: "contas",
-      note: "Internet",
-      date: day(8),
-    },
-    {
-      id: "seed-cinema",
-      kind: "expense",
-      amountCents: 8_500,
-      categoryId: "lazer",
-      note: "Cinema",
-      date: day(18),
-    },
-    {
-      id: "seed-farmacia",
-      kind: "expense",
-      amountCents: 6_450,
-      categoryId: "saude",
-      note: "Farmácia",
-      date: day(15),
-    },
-  ];
+/** IDs dos antigos lançamentos demonstrativos (seed). Nunca entram numa conta. */
+export function isSeedTransactionId(id: string): boolean {
+  return id.startsWith("seed-");
+}
+
+export function withoutSeedTransactions(transactions: Transaction[]): Transaction[] {
+  return transactions.filter((transaction) => !isSeedTransactionId(transaction.id));
 }

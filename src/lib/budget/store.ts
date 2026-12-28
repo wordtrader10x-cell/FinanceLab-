@@ -2,8 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import {
   DEFAULT_GOAL_CENTS,
-  currentMonthKey,
-  makeSeed,
+  withoutSeedTransactions,
   type Transaction,
 } from "@/lib/budget/model";
 
@@ -25,11 +24,15 @@ const memoryStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
   removeItem: () => undefined,
 };
 
+/**
+ * Conta nova começa tudo zerado (pedido do Paulo, 28/12/2026): nenhum
+ * lançamento demonstrativo, saldo/entradas/saídas/meta em zero. O saldo
+ * aparece conforme o usuário lança o próprio orçamento.
+ */
 function openingBooks() {
-  const month = currentMonthKey();
   return {
-    transactions: makeSeed(),
-    goalCentsByMonth: { [month]: DEFAULT_GOAL_CENTS },
+    transactions: [] as Transaction[],
+    goalCentsByMonth: {} as Record<string, number>,
     initialized: true,
   };
 }
@@ -71,6 +74,18 @@ export const useBudget = create<BudgetState>()(
         goalCentsByMonth: state.goalCentsByMonth,
         initialized: state.initialized,
       }),
+      // Cache antigo pode guardar os demonstrativos (seed-*) da versão
+      // anterior: eles saem na leitura, sem tocar em lançamento real do
+      // usuário nem em meta que ele definiu.
+      merge: (persisted, current) => {
+        const saved = (persisted ?? {}) as Partial<BudgetState>;
+        return {
+          ...current,
+          transactions: withoutSeedTransactions(saved.transactions ?? []),
+          goalCentsByMonth: saved.goalCentsByMonth ?? {},
+          initialized: saved.initialized ?? current.initialized,
+        };
+      },
     },
   ),
 );

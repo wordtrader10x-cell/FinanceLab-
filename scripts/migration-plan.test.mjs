@@ -56,13 +56,15 @@ test("non-.sql entries are dropped (readdir also yields the auth/ directory)", (
   assert.deepEqual(pendingMigrations(["auth", "README.md"], []), []);
 });
 
-test("the root migration directory includes auth and budget schemas", () => {
+test("the root migration directory includes auth, budget and magnata schemas", () => {
   const migrationsDir = join(projectRoot(), "migrations");
   assert.deepEqual(
     pendingMigrations(readdirSync(migrationsDir), []),
     [
       { name: "0001_auth.sql", path: "0001_auth.sql" },
       { name: "0002_budget.sql", path: "0002_budget.sql" },
+      { name: "0003_magnata.sql", path: "0003_magnata.sql" },
+      { name: "0004_open_finance.sql", path: "0004_open_finance.sql" },
     ],
   );
   assert.ok(readdirSync(join(migrationsDir, "auth")).includes("0001_auth.sql"));

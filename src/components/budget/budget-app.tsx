@@ -8,17 +8,19 @@ import {
   categoryById,
   centsToInput,
   dayLabel,
-  DEFAULT_GOAL_CENTS,
   formatBRL,
   monthLabel,
   parseMoneyToCents,
   shiftMonth,
   currentMonthKey,
+  withoutSeedTransactions,
   type Transaction,
 } from "@/lib/budget/model";
 import { goalForMonth, useBudget } from "@/lib/budget/store";
 import { deleteBudgetTransaction, importLocalBudget, initializeBudget, saveBudgetGoal, saveBudgetTransaction } from "@/lib/budget/server";
 import { SignInGate, UserButton } from "@/lib/auth/gates";
+import { MagnataPanel } from "@/components/magnata/magnata-panel";
+import { OpenFinanceCard } from "@/components/open-finance/open-finance-card";
 import { Link } from "@tanstack/react-router";
 
 type Filter = "all" | "income" | "expense";
@@ -53,6 +55,7 @@ function Planner() {
   const [isLoading, setIsLoading] = useState(true);
   const [showImportPrompt, setShowImportPrompt] = useState(false);
   const [importError, setImportError] = useState("");
+  const [localSnapshot, setLocalSnapshot] = useState<{ transactions: Transaction[]; goals: Record<string, number> } | null>(null);
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -68,7 +71,15 @@ function Planner() {
           });
           setSyncMessage("Conta sincronizada");
         } else {
-          setShowImportPrompt(true);
+          // Conta nova/vazia abre tudo zerado. Só oferece importar se o
+          // aparelho tiver lançamento real (demonstrativo seed-* nunca).
+          const local = useBudget.getState();
+          const realLocal = withoutSeedTransactions(local.transactions);
+          useBudget.setState({ transactions: [], goalCentsByMonth: {}, initialized: true });
+          if (realLocal.length > 0) {
+            setLocalSnapshot({ transactions: realLocal, goals: local.goalCentsByMonth });
+            setShowImportPrompt(true);
+          }
           setSyncMessage("Conta sem lançamentos");
         }
         setIsLoading(false);
@@ -176,8 +187,8 @@ function Planner() {
             {importError ? <p role="alert" className="mt-2 text-sm text-expense">{importError}</p> : null}
             <div className="mt-4 flex flex-wrap gap-2">
               <Button onClick={() => {
-                const local = useBudget.getState();
-                void importLocalBudget({ data: { transactions: local.transactions, goals: local.goalCentsByMonth } })
+                const local = localSnapshot ?? { transactions: [], goals: {} };
+                void importLocalBudget({ data: { transactions: withoutSeedTransactions(local.transactions), goals: local.goals } })
                   .then((remote) => {
                     useBudget.setState({ transactions: remote.transactions, goalCentsByMonth: remote.goals, initialized: true });
                     setShowImportPrompt(false);
@@ -186,11 +197,9 @@ function Planner() {
                   .catch((error) => setImportError(error instanceof Error ? error.message : "Não foi possível importar os dados."));
               }}>Importar dados locais</Button>
               <Button variant="secondary" onClick={() => {
-                const month = currentMonthKey();
-                useBudget.setState({ transactions: [], goalCentsByMonth: { [month]: DEFAULT_GOAL_CENTS }, initialized: true });
-                void saveBudgetGoal({ data: { month, cents: DEFAULT_GOAL_CENTS } })
-                  .then(() => setSyncMessage("Conta sincronizada"))
-                  .catch(() => setSyncMessage("Não foi possível concluir a configuração da conta."));
+                useBudget.setState({ transactions: [], goalCentsByMonth: {}, initialized: true });
+                setLocalSnapshot(null);
+                setSyncMessage("Conta sincronizada");
                 setShowImportPrompt(false);
               }}>Começar do zero</Button>
             </div>
@@ -265,16 +274,22 @@ function Planner() {
           </div>
         </header>
 
-        {/* Espaço reservado do MAGNATA (pedido do Paulo, 28/12/2026): fica o
-            espaço preto abaixo do nome FINANCELAB, sem cobrir a tela. O
-            MAGNATA em si entra numa rodada seguinte; aqui é só o lugar dele. */}
-        <section className="magnata-slot" data-magnata-slot aria-label="Espaço reservado para o MAGNATA">
-          <div className="grid justify-items-center gap-2">
-            <span className="magnata-slot-ring" aria-hidden="true">M</span>
-            <p className="text-xs font-semibold tracking-[0.28em] text-accent">MAGNATA</p>
-            <p className="text-xs text-muted">Espaço reservado — ele aparece aqui ao abrir o FinanceLab.</p>
-          </div>
-        </section>
+        {/* MAGNATA no espaço preto abaixo do nome (teste 28/12/2026):
+            rosto oficial, saudação, conversa com memória por usuário. */}
+        <MagnataPanel
+          month={month}
+          incomeCents={income}
+          expenseCents={expenses}
+          balanceCents={balance}
+          onConfirmLaunch={(draft) => {
+            const id = addTransaction(draft);
+            void saveBudgetTransaction({ data: { ...draft, id } })
+              .then(() => setSyncMessage("Conta sincronizada"))
+              .catch(() => setSyncMessage("Alteração salva neste aparelho; sincronização pendente."));
+          }}
+        />
+
+        <OpenFinanceCard />
 
         <section className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)]">
           <div className="grid min-w-0 gap-4 sm:gap-6">
@@ -318,7 +333,7 @@ function Planner() {
                 <div>
                   <h2 className="text-base font-semibold">Meta de poupança</h2>
                   <p className="text-sm text-muted">
-                    {goalIsCustom ? "Definida para este mês." : "Padrão do mês, até você ajustar."}
+                    {goalIsCustom ? "Definida para este mês." : "Sem meta definida. Começa zerada, você define a sua."}
                   </p>
                 </div>
                 {!editingGoal ? (
@@ -500,7 +515,7 @@ function Planner() {
         </section>
 
         <p className="text-sm text-muted">
-          A meta padrão é {formatBRL(DEFAULT_GOAL_CENTS)} até você definir a do mês. Seus dados são vinculados à sua conta.
+          Sua conta começa zerada: saldo, entradas, saídas e meta em zero. O saldo aparece conforme você lança. Seus dados são vinculados à sua conta.
         </p>
       </main>
 

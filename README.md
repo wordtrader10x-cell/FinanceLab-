@@ -7,7 +7,7 @@ Aplicativo de orçamento pessoal em português: entradas, saídas, categorias, m
 - Cadastro e login por e-mail e senha com Better Auth.
 - PostgreSQL/Neon para guardar lançamentos e metas por conta.
 - Todas as consultas e alterações financeiras são autenticadas e filtradas pelo ID verificado da sessão no servidor.
-- Os dados antigos do navegador **não são enviados automaticamente** para uma conta. No primeiro acesso, o app pergunta se você deseja importar os dados locais ou começar do zero.
+- Conta nova começa **tudo zerado** (saldo, entradas, saídas e meta em zero, sem valores demonstrativos). Lançamentos demonstrativos antigos (`seed-*`) nunca são importados para uma conta. Se o aparelho tiver lançamento real local, o app pergunta se deseja importar ou começar do zero.
 - O navegador mantém uma cópia local para a interface, mas o banco da conta é a fonte de sincronização entre dispositivos.
 
 ## Configuração de produção na Vercel
@@ -20,8 +20,13 @@ Este repositório não provisiona um banco Neon automaticamente. Antes de public
 | `BETTER_AUTH_SECRET` | Segredo aleatório forte, único para esta aplicação (32 bytes ou mais) |
 | `BETTER_AUTH_URL` | URL pública HTTPS do app, por exemplo `https://seu-dominio.vercel.app` |
 | `VITE_AUTH_ENABLED` | `true` |
+| `MAGNATA_API_KEY` | (opcional) Chave do cérebro de conversa do MAGNATA (Groq), só no servidor. Sem ela o app não quebra: o MAGNATA responde o financeiro e diz que o cérebro não foi ligado. Cliente nunca cola chave. |
+| `MAGNATA_MODEL` | (opcional) Modelo de texto do MAGNATA |
+| `MAGNATA_VISION_MODEL` | (opcional) Modelo que lê foto/print anexado |
+| `OPEN_FINANCE_PROVIDER_NAME` | (opcional) Provedor autorizado de Open Finance contratado pelo dono |
+| `OPEN_FINANCE_CONNECT_URL` | (opcional) URL HTTPS de consentimento do provedor. Sem ela, o botão de conectar banco explica honestamente e não finge conexão. Senha bancária nunca passa pelo FinanceLab. |
 
-`DATABASE_URL` precisa estar disponível durante o build, pois `npm run build` aplica as migrações. As migrações `0001_auth.sql` e `0002_budget.sql` criam as tabelas de autenticação e orçamento. Não coloque credenciais no código, no Git ou em variáveis `VITE_`.
+`DATABASE_URL` precisa estar disponível durante o build, pois `npm run build` aplica as migrações. As migrações `0001_auth.sql`, `0002_budget.sql` e `0003_magnata.sql` e `0004_open_finance.sql` criam as tabelas de autenticação, orçamento, memória do MAGNATA e conexões Open Finance. O `build:vercel` roda `db:migrate` ao final (sem `DATABASE_URL`, ele pula). Não coloque credenciais no código, no Git ou em variáveis `VITE_`.
 
 Se `DATABASE_URL` não estiver configurada, o banco de desenvolvimento usa PGLite em memória. Isso serve para desenvolvimento local, **não** para produção: os dados não são duráveis em funções serverless. Não publique uma instância de produção sem Neon configurado.
 

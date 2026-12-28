@@ -71,7 +71,9 @@ export const importLocalBudget = createServerFn({ method: "POST" })
     if (Number(count[0]?.count ?? 0) > 0) {
       throw new Error("Esta conta já possui lançamentos. A importação foi bloqueada para evitar sobrescrever dados.");
     }
-    for (const tx of data.transactions) {
+    // Demonstrativo antigo (seed-*) nunca é importado para uma conta real,
+    // mesmo que um cliente antigo tente enviar.
+    for (const tx of data.transactions.filter((item) => !item.id.startsWith("seed-"))) {
       await sql`
         INSERT INTO budget_transactions
           (id, user_id, kind, amount_cents, category_id, note, transaction_date)

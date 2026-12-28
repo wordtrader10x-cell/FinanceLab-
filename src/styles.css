@@ -155,7 +155,6 @@
 @layer components {
   .magnata-slot {
     display: grid;
-    place-items: center;
     min-height: 10rem;
     border: 1px solid var(--color-line);
     border-radius: var(--radius-panel);
@@ -163,7 +162,38 @@
       radial-gradient(circle at 50% 42%, rgb(201 166 83 / 10%), transparent 55%),
       #000;
     padding: 1rem;
-    text-align: center;
+  }
+  .magnata-face {
+    width: 4.5rem;
+    height: 3.375rem;
+    object-fit: cover;
+    border-radius: 0.75rem;
+    border: 1px solid rgb(56 189 248 / 45%);
+    box-shadow: 0 0 18px rgb(56 189 248 / 25%);
+  }
+  .magnata-face-active { animation: magnata-pulse 1.2s ease-in-out infinite; }
+  @keyframes magnata-pulse {
+    0%, 100% { box-shadow: 0 0 10px rgb(56 189 248 / 20%); }
+    50% { box-shadow: 0 0 28px rgb(56 189 248 / 55%); }
+  }
+  .magnata-chat {
+    display: grid;
+    gap: 0.5rem;
+    max-height: 16rem;
+    overflow-y: auto;
+    padding-right: 0.25rem;
+  }
+  .magnata-msg {
+    justify-self: start;
+    max-width: 92%;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-control);
+    background: var(--color-sheet);
+    padding: 0.5rem 0.75rem;
+  }
+  .magnata-msg-user {
+    justify-self: end;
+    border-color: rgb(201 166 83 / 45%);
   }
   .magnata-slot-ring {
     display: grid;
