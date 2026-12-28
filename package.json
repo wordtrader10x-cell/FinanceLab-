@@ -22,6 +22,7 @@
     "build:vercel": "node scripts/with-app-env.mjs vite build && npm run db:migrate"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.0",
     "@capacitor/core": "^9.2.0",
     "@electric-sql/pglite": "^0.5.4",
     "@hookform/resolvers": "^5.7.0",

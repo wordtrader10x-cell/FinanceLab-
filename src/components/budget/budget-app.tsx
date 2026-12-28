@@ -180,7 +180,7 @@ function Planner() {
   return (
     <div className="min-h-screen bg-paper text-ink">
       <div className="h-1.5 bg-accent" />
-      <main className="mx-auto grid w-full max-w-6xl gap-4 px-3 pt-4 pb-24 sm:gap-6 sm:px-6 sm:pt-5 md:pb-10">
+      <main className="mx-auto grid w-full min-w-0 max-w-6xl gap-4 px-3 pt-4 pb-24 sm:gap-6 sm:px-6 sm:pt-5 md:pb-10">
         {showImportPrompt ? (
           <section className="rounded-panel border border-line bg-sheet p-4 sm:p-5">
             <h2 className="font-semibold">Dados encontrados neste aparelho</h2>
@@ -207,7 +207,7 @@ function Planner() {
           </section>
         ) : null}
         <header className="flex flex-col gap-3 border-b border-line pb-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-5 sm:pb-5">
-          <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-3 sm:gap-4">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-sheet sm:size-12">
               <svg
                 viewBox="0 0 48 48"
@@ -229,7 +229,7 @@ function Planner() {
               </svg>
             </div>
 
-            <div className="min-w-0 shrink-0 border-r border-line pr-3 sm:pr-4">
+            <div className="min-w-0 border-r border-line pr-3 sm:pr-4">
               <p className="text-[10px] font-semibold uppercase tracking-[0.18em]">
                 <span className="text-accent">IMPÉRIO</span>{" "}
                 <span className="text-ink">DIGITAL LAB</span>

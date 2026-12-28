@@ -2,7 +2,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   financeAnswer,
+  greetingAudioPath,
   greetingForHour,
+  memoryAnswer,
+  sanitizeHistory,
+  ttsRequestBody,
   greetingPhrase,
   localButlerReply,
   lojaAnswer,
@@ -137,5 +141,42 @@ describe("MAGNATA — enxerga a tela, loja, fiado e avisa antes", () => {
   });
   it("aviso proativo prioriza fiado vencido", () => {
     assert.match(proactiveAlert(real, loja, "senhor") ?? "", /Maria/);
+  });
+});
+
+describe("MAGNATA — correção 28/12 tarde (11 itens)", () => {
+  it("saudação pré-gravada certa por hora e tratamento", () => {
+    assert.equal(greetingAudioPath(9, "senhor"), "/voz/saudacao-dia-senhor.mp3");
+    assert.equal(greetingAudioPath(15, "madame"), "/voz/saudacao-tarde-madame.mp3");
+    assert.equal(greetingAudioPath(22, "senhor"), "/voz/saudacao-noite-senhor.mp3");
+  });
+  it("'fala comigo' conversa de verdade, sem frase pronta reprovada", () => {
+    const reply = localButlerReply("fala comigo", real, "senhor", 15);
+    assert.match(reply, /Estou aqui, senhor/);
+    assert.doesNotMatch(reply, /ainda estou aprendendo/);
+    assert.doesNotMatch(localButlerReply("qualquer coisa", real, "senhor", 15), /ainda estou aprendendo/);
+  });
+  it("memória retoma os últimos passos", () => {
+    const history = [
+      { role: "user" as const, content: "lança 50 de mercado" },
+      { role: "assistant" as const, content: "Confirmo a saída de R$ 50,00?" },
+    ];
+    const reply = memoryAnswer("onde a gente parou?", history, "senhor") ?? "";
+    assert.match(reply, /lança 50 de mercado/);
+    assert.match(reply, /Continuar daí|continuar daí/);
+    assert.equal(memoryAnswer("quanto sobra?", history, "senhor"), null);
+  });
+  it("histórico técnico antigo some da tela do cliente", () => {
+    const clean = sanitizeHistory([
+      { role: "assistant" as const, content: "O cérebro ainda não foi ligado no servidor, falta a chave do dono." },
+      { role: "user" as const, content: "oi" },
+      { role: "assistant" as const, content: "Boa noite, senhor." },
+    ]);
+    assert.equal(clean.length, 2);
+  });
+  it("voz de resposta é masculina grave gerada no servidor", () => {
+    const body = ttsRequestBody("Boa noite, senhor.");
+    assert.equal(body.voice, "Fritz-PlayAI");
+    assert.equal(body.response_format, "mp3");
   });
 });

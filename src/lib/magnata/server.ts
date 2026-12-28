@@ -9,7 +9,10 @@ import {
   isGreeting,
   localButlerReply,
   lojaAnswer,
+  memoryAnswer,
   normalize,
+  sanitizeHistory,
+  ttsRequestBody,
   parseLaunchIntent,
   proactiveAlert,
   screenAnswer,
@@ -93,7 +96,7 @@ async function readHistory(userId: string, limit = 60): Promise<MagnataMessage[]
     FROM magnata_messages WHERE user_id = ${userId}
     ORDER BY created_at DESC LIMIT ${limit}
   `;
-  return rows.reverse().map((row) => ({
+  return sanitizeHistory(rows.reverse()).map((row) => ({
     id: row.id,
     role: row.role,
     content: row.content,
@@ -230,7 +233,9 @@ async function askBrain(params: {
     "Números do dinheiro vêm SÓ deste resumo calculado pelo FinanceLab; nunca invente valor:",
     `Mês ${summary.month}: entradas ${formatBRL(summary.incomeCents)}, saídas ${formatBRL(summary.expenseCents)}, saldo ${formatBRL(summary.balanceCents)}, meta ${formatBRL(summary.goalCents)}, ${summary.transactionCount} lançamento(s).`,
     "Você NÃO grava lançamento: se pedirem para lançar, diga o valor e peça confirmação na tela.",
-    "Se a foto for comprovante/boleto, leia valor e descrição e proponha o lançamento pedindo confirmação; se não der para ler, diga que não conseguiu ler.",
+    "Se houver imagem, DESCREVA primeiro o que você vê nela (objetos, texto, valores), de verdade, sem fingir. Se for comprovante/boleto, leia valor e descrição e proponha o lançamento pedindo confirmação; se não der para ler, diga que não conseguiu ler.",
+    "Memória persistente: o histórico abaixo é a conversa real com este cliente. Retome de onde pararam, lembre os últimos passos e não peça para repetir o que já foi dito.",
+    "Responda qualquer dúvida do cliente, não só finanças, como assistente pessoal financeiro.",
     "Não prometa ganho, não dê conselho de investimento como certeza, não peça senha nem chave.",
     screen ? `Tela visível do usuário: ${screen.screen}, mês ${screen.month}. Você enxerga essa tela; responda sobre ela sem pedir print.` : "",
     loja ? `Loja/fiado reais: ${loja.productCount} produto(s), ${formatBRL(loja.openFiadoCents)} a receber, vendas de hoje ${formatBRL(loja.soldTodayCents)}.` : "",
@@ -254,7 +259,7 @@ async function askBrain(params: {
         max_tokens: 400,
         messages: [
           { role: "system", content: system },
-          ...history.slice(-12).map((m) => ({ role: m.role, content: m.content })),
+          ...sanitizeHistory(history).slice(-24).map((m) => ({ role: m.role, content: m.content })),
           { role: "user", content: userContent },
         ],
       }),
@@ -349,6 +354,23 @@ export const magnataChat = createServerFn({ method: "POST" })
           : `${greetingForHour(data.hour, treatment)} Neste mês entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. Como posso ajudar?`;
     }
 
+    if (!reply && data.attachmentDataUrl) {
+      reply = await askBrain({
+        history: historyBefore,
+        message: data.message || "Descreva o que você vê nesta imagem, por favor.",
+        summary,
+        treatment,
+        attachmentDataUrl: data.attachmentDataUrl,
+        screen,
+        loja,
+      });
+      if (!reply) {
+        reply = `Ainda não consigo ler imagem nesta conta, ${treatment} — não vou fingir que li. Me diga por voz ou texto o que é, com valor e descrição, que eu proponho o lançamento para confirmar.`;
+      }
+    }
+
+    if (!reply) reply = memoryAnswer(data.message, historyBefore, treatment);
+
     if (!reply) {
       reply = await askBrain({
         history: historyBefore,
@@ -364,11 +386,39 @@ export const magnataChat = createServerFn({ method: "POST" })
     if (!reply) {
       // Sem cérebro externo (ou ele falhou): conversa local natural e útil.
       // Nenhuma mensagem técnica de chave/servidor chega ao cliente.
-      reply = data.attachmentDataUrl
-        ? `Recebi a imagem, ${treatment}. Me diga o valor e a descrição que eu proponho o lançamento para ${treatment === "madame" ? "a senhora" : "o senhor"} confirmar.`
-        : localButlerReply(data.message, summary, treatment, data.hour);
+      reply = localButlerReply(data.message, summary, treatment, data.hour);
     }
 
     const assistantMessage = await appendMessage(userId, "assistant", reply);
     return { userMessage, assistantMessage, treatment, summary, proposal, brainConfigured };
+  });
+
+/**
+ * Voz grave de resposta gerada no servidor (Groq TTS, mesma chave do
+ * cérebro). Devolve áudio pronto para o app tocar; sem chave ou com
+ * falha, devolve null e o app mostra o texto — nunca cai para a voz
+ * robótica/feminina do navegador.
+ */
+export const magnataSpeak = createServerFn({ method: "POST" })
+  .validator((input: unknown) =>
+    z.object({ text: z.string().trim().min(1).max(1000) }).parse(input),
+  )
+  .middleware([authMiddleware])
+  .handler(async ({ data }): Promise<{ audioBase64: string | null }> => {
+    const apiKey = process.env.MAGNATA_API_KEY?.trim();
+    if (!apiKey) return { audioBase64: null };
+    try {
+      const response = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify(ttsRequestBody(data.text, process.env)),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) return { audioBase64: null };
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.length === 0) return { audioBase64: null };
+      return { audioBase64: buffer.toString("base64") };
+    } catch {
+      return { audioBase64: null };
+    }
   });

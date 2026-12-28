@@ -163,10 +163,15 @@ export function localButlerReply(
   if (/(foto|print|comprovante|boleto|imagem)/.test(t)) {
     return `Pode anexar a foto ou o print pelo clipe aqui embaixo, ${treatment}. Se eu não conseguir ler o valor, ${pronome} me diz o valor e a descrição que eu proponho o lançamento para confirmar.`;
   }
+  if (/(fala comigo|conversa comigo|fale comigo|to aqui|estou aqui|ta ai|esta ai|me ouve|me escuta)/.test(t)) {
+    return summary.transactionCount === 0
+      ? `Estou aqui, ${treatment}, ouvindo ${pronome}. A conta ainda está zerada: quer lançar a primeira entrada ou saída, ou prefere que eu explique como funciona?`
+      : `Estou aqui, ${treatment}, ouvindo ${pronome}. Neste mês entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. O que ${pronome} quer fazer agora?`;
+  }
   if (/(fala|fale|conta|conte).*(piada|algo|alguma coisa)/.test(t)) {
     return `Com prazer, ${treatment}: dinheiro sem controle é visita que chega sem avisar e fica para o jantar. Comigo por aqui, ele pelo menos avisa quanto sobra.`;
   }
-  return `Entendi, ${treatment}. Nisso eu ainda estou aprendendo, mas do seu dinheiro eu já cuido agora: pergunte quanto entrou, saiu ou sobra, como está a meta, ou peça para lançar um gasto ou uma entrada.`;
+  return `Entendi, ${treatment}. Me conte um pouco mais do que ${pronome} quer, que eu respondo na hora. Se for do dinheiro: quanto entrou, saiu e sobra eu já sei; lançamento eu proponho e ${pronome} confirma.`;
 }
 
 export type ButlerVoiceChoice = { name: string; lang: string; pitch: number; rate: number };
@@ -307,4 +312,64 @@ export function proactiveAlert(
   if (loja.stale.length > 0)
     return `Um aviso, ${treatment}: ${loja.stale[0]} está parado no estoque. Uma promoção pode girar esse dinheiro.`;
   return null;
+}
+
+export type MemoryMessage = { role: "user" | "assistant"; content: string };
+
+const TECHNICAL_HISTORY =
+  /(cérebro|chave|servidor|configura|não consegui carregar o histórico|ainda não foi ligado|falta o dono|api[_ ]?key)/i;
+
+/** Mensagem técnica antiga nunca volta para a tela do cliente. */
+export function sanitizeHistory<T extends MemoryMessage>(messages: T[]): T[] {
+  return messages.filter(
+    (m) => !(m.role === "assistant" && TECHNICAL_HISTORY.test(m.content)),
+  );
+}
+
+/**
+ * Memória persistente de verdade (Paulo, 28/12/2026): o MAGNATA entende
+ * os últimos passos e retoma de onde parou com o cliente.
+ */
+export function memoryAnswer(
+  text: string,
+  history: MemoryMessage[],
+  treatment: Treatment,
+): string | null {
+  const t = normalize(text);
+  if (
+    !/(onde (a gente )?parou|ultimos passos|o que (a gente|nos) (falou|conversou|fez)|lembra (do que|da nossa|de mim)|nossa conversa|retoma|continuar de onde)/.test(t)
+  )
+    return null;
+  const clean = sanitizeHistory(history).filter((m) => m.content.trim().length > 0);
+  const lastUser = [...clean].reverse().find((m) => m.role === "user");
+  const lastAssistant = [...clean].reverse().find((m) => m.role === "assistant");
+  if (!lastUser && !lastAssistant)
+    return `Ainda não temos conversa guardada, ${treatment}. A partir de agora eu lembro de tudo o que a gente fizer aqui.`;
+  const parts: string[] = [`Lembro sim, ${treatment}.`];
+  if (lastUser) parts.push(`Por último, ${treatment === "madame" ? "a senhora" : "o senhor"} me disse: "${lastUser.content.slice(0, 140)}".`);
+  if (lastAssistant) parts.push(`E eu respondi: "${lastAssistant.content.slice(0, 140)}".`);
+  parts.push("Quer continuar daí?");
+  return parts.join(" ");
+}
+
+/** Arquivo da saudação pré-gravada na voz grave aprovada (Ryan, -6Hz/-6%). */
+export function greetingAudioPath(hour: number, treatment: Treatment): string {
+  const part = hour >= 5 && hour < 12 ? "dia" : hour >= 12 && hour < 18 ? "tarde" : "noite";
+  return `/voz/saudacao-${part}-${treatment}.mp3`;
+}
+
+/**
+ * Voz de resposta gerada no servidor (nunca a robótica do navegador,
+ * reprovação de Paulo 28/12/2026): TTS masculino grave via Groq, mesma
+ * chave do cérebro. Saudação é a pré-gravada Ryan aprovada; resposta
+ * dinâmica usa esta voz grave de mordomo. Sem chave, silêncio honesto
+ * com texto na tela — nunca voz feminina nem robótica fingindo.
+ */
+export function ttsRequestBody(text: string, env: Record<string, string | undefined> = {}) {
+  return {
+    model: env.MAGNATA_TTS_MODEL?.trim() || "playai-tts",
+    voice: env.MAGNATA_TTS_VOICE?.trim() || "Fritz-PlayAI",
+    input: text.replace(/[📎*_#]/g, "").slice(0, 900),
+    response_format: "mp3",
+  };
 }

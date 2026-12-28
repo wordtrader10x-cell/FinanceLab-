@@ -68,6 +68,14 @@
     max-width: 100%;
   }
 
+  /* Enquadramento no celular (A06/360px, reprovação 28/12/2026):
+     página nunca desloca para o canto nem corta botão/texto. */
+  *, *::before, *::after { box-sizing: border-box; }
+  body { width: 100%; }
+  main, section, header, form, dl, ul, li { min-width: 0; max-width: 100%; }
+  .grid > *, .flex > * { min-width: 0; }
+  p, h1, h2, h3, span, button { overflow-wrap: break-word; }
+
   img, svg, video, canvas {
     max-width: 100%;
   }
@@ -179,7 +187,7 @@
     color: inherit;
   }
   .magnata-face {
-    width: min(15.5rem, 72vw);
+    width: min(15.5rem, 68vw);
     height: auto;
     aspect-ratio: 1;
     object-fit: contain;
@@ -208,14 +216,14 @@
     pointer-events: none;
   }
   .magnata-ring-outer {
-    width: min(18.5rem, 86vw);
+    width: min(18.5rem, 80vw);
     aspect-ratio: 1;
     translate: -50% -50%;
     border: 1px dashed rgb(56 189 248 / 40%);
     animation: magnata-spin 26s linear infinite;
   }
   .magnata-ring-inner {
-    width: min(16.75rem, 78vw);
+    width: min(16.75rem, 74vw);
     aspect-ratio: 1;
     translate: -50% -50%;
     border: 1px solid rgb(56 189 248 / 18%);
@@ -237,6 +245,7 @@
   }
   .magnata-chat {
     display: grid;
+    min-width: 0;
     gap: 0.5rem;
     max-height: 11rem;
     overflow-y: auto;

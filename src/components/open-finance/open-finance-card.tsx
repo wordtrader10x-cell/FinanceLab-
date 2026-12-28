@@ -42,12 +42,20 @@ export function OpenFinanceCard() {
   const active = status?.connections.filter((c) => c.status === "active" && c.itemId) ?? [];
 
   async function connect() {
+    // Resposta na hora, nunca botão mudo (reprovação 28/12/2026):
+    // se a conexão ainda não está ligada, explica já, sem esperar rede.
+    if (status && !status.configured) {
+      setShowWhy(true);
+      setNotice("A conexão com os bancos está chegando no plano — ainda não está ligada nesta conta.");
+      return;
+    }
     setBusy(true);
-    setNotice(null);
+    setNotice("Abrindo a conexão segura com seu banco…");
     try {
       const result = await createMalvoConnectToken();
       if (!result.configured || !result.accessToken) {
         setShowWhy(true);
+        setNotice("A conexão com os bancos está chegando no plano — ainda não está ligada nesta conta.");
         return;
       }
       const mod = await import("@malvo/react-connect");
@@ -133,10 +141,10 @@ export function OpenFinanceCard() {
               </Button>
             </div>
           ))}
-          {notice ? <p className="mt-2 text-sm text-muted">{notice}</p> : null}
+          {notice ? <p className="mt-2 text-sm text-muted" aria-live="polite">{notice}</p> : null}
         </div>
 
-        <Button disabled={busy} onClick={connect}>
+        <Button className="w-full sm:w-auto" disabled={busy} onClick={connect}>
           {busy ? "Abrindo…" : active.length > 0 ? "Conectar outro banco" : "Conectar banco"}
         </Button>
       </div>

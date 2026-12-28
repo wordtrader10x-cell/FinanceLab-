@@ -23,6 +23,8 @@ Este repositório não provisiona um banco Neon automaticamente. Antes de public
 | `MAGNATA_API_KEY` | (opcional) Chave do cérebro de conversa do MAGNATA (Groq), só na Vercel, nunca no chat/código. Sem ela o app não quebra e o cliente não vê mensagem técnica: o MAGNATA responde financeiro, loja e fiado localmente. Cliente nunca cola chave. |
 | `MAGNATA_MODEL` | (opcional) Modelo de texto do MAGNATA |
 | `MAGNATA_VISION_MODEL` | (opcional) Modelo que lê foto/print anexado |
+| `MAGNATA_TTS_MODEL` | (opcional) Modelo da voz grave de resposta gerada no servidor (padrão `playai-tts`, Groq, mesma chave) |
+| `MAGNATA_TTS_VOICE` | (opcional) Voz masculina grave do TTS (padrão `Fritz-PlayAI`). Saudação é pré-gravada em `public/voz/` (Ryan, -6Hz/-6%) |
 | `MALVO_CLIENT_ID` | (Open Finance) Client ID da Malvo, só na Vercel, nunca no chat |
 | `MALVO_CLIENT_SECRET` | (Open Finance) Client Secret da Malvo, só na Vercel, nunca no chat |
 | `MALVO_WEBHOOK_SECRET` | (recomendado) Segredo do header `x-malvo-webhook-secret` do webhook `/api/malvo/webhook` |

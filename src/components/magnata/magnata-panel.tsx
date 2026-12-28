@@ -3,8 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatBRL, todayISO, type Transaction } from "@/lib/budget/model";
 import {
-  greetingPhrase,
-  pickButlerVoice,
+  greetingAudioPath,
   type LaunchProposal,
   type Treatment,
 } from "@/lib/magnata/logic";
@@ -12,10 +11,12 @@ import {
   clearMagnataHistory,
   loadMagnata,
   magnataChat,
+  magnataSpeak,
   recordMagnataNote,
   setMagnataTreatment,
   type MagnataMessage,
 } from "@/lib/magnata/server";
+import { isNativeApp, magnataNative, type MagnataNativeStatus } from "@/lib/magnata/native";
 
 type Props = {
   month: string;
@@ -42,13 +43,18 @@ async function shrinkImage(file: File): Promise<Attachment> {
 
 export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
   const [messages, setMessages] = useState<MagnataMessage[]>([]);
-  const [treatment, setTreatment] = useState<Treatment>("senhor");
+  const [treatment, setTreatment] = useState<Treatment>(() =>
+    typeof window !== "undefined" && window.localStorage.getItem("magnata-treatment") === "madame"
+      ? "madame"
+      : "senhor",
+  );
   const [input, setInput] = useState("");
   const [attachment, setAttachment] = useState<Attachment | null>(null);
   const [proposal, setProposal] = useState<LaunchProposal | null>(null);
   const [busy, setBusy] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
+  const [heard, setHeard] = useState("");
   const [voiceOn, setVoiceOn] = useState(
     () => typeof window === "undefined" || window.localStorage.getItem("magnata-voice") !== "off",
   );
@@ -72,15 +78,13 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
   const recognitionRef = useRef<any>(null);
 
   useEffect(() => {
-    // Aquece a lista de vozes (carrega assíncrono em alguns navegadores).
-    window.speechSynthesis?.getVoices();
-    window.speechSynthesis?.addEventListener?.("voiceschanged", () => window.speechSynthesis.getVoices());
     let active = true;
     loadMagnata({ data: { month } })
       .then((data) => {
         if (!active) return;
         setMessages(data.history);
         setTreatment(data.treatment);
+        window.localStorage.setItem("magnata-treatment", data.treatment);
         setAlert(data.alert);
         alertRef.current = data.alert;
       })
@@ -95,7 +99,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
       } catch {
         /* já parado */
       }
-      window.speechSynthesis?.cancel();
+      audioRef.current?.pause();
     };
     // Histórico é da conta, não do mês: carrega uma vez ao abrir.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -105,39 +109,49 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
   }, [messages, proposal, busy]);
 
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const speakSeqRef = useRef(0);
+
+  /** Toca áudio pronto (saudação pré-gravada ou voz gerada no servidor). */
+  const playAudio = useCallback((src: string, after?: () => void) => {
+    const seq = ++speakSeqRef.current;
+    const audio = new Audio(src);
+    audioRef.current = audio;
+    let done = false;
+    const finish = () => {
+      if (done || seq !== speakSeqRef.current) return;
+      done = true;
+      setSpeaking(false);
+      after?.();
+    };
+    audio.onplay = () => setSpeaking(true);
+    audio.onended = finish;
+    audio.onerror = finish;
+    void audio.play().catch(finish);
+  }, []);
+
+  /**
+   * Resposta falada: voz grave gerada no servidor, app só toca o áudio.
+   * Sem áudio (chave ainda não ligada), o texto fica na tela e a ligação
+   * continua — nunca a voz robótica/feminina do navegador.
+   */
   const speak = useCallback(
     (text: string, after?: () => void) => {
-      if (!voiceOn || modeRef.current === "texto" || !("speechSynthesis" in window)) {
+      if (!voiceOn || modeRef.current === "texto") {
         after?.();
         return;
       }
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text.replace(/[📎*_#]/g, ""));
-      // Voz masculina grave de mordomo, nunca feminina (Paulo, 28/12/2026).
-      const choice = pickButlerVoice(window.speechSynthesis.getVoices());
-      if (choice) {
-        const voice = window.speechSynthesis.getVoices().find((v) => v.name === choice.name);
-        if (voice) utterance.voice = voice;
-        utterance.lang = choice.lang;
-        utterance.pitch = choice.pitch;
-        utterance.rate = choice.rate;
-      } else {
-        utterance.lang = "pt-BR";
-        utterance.pitch = 0.5;
-        utterance.rate = 0.94;
-      }
-      utterance.onstart = () => setSpeaking(true);
-      utterance.onend = () => {
-        setSpeaking(false);
-        after?.();
-      };
-      utterance.onerror = () => {
-        setSpeaking(false);
-        after?.();
-      };
-      window.speechSynthesis.speak(utterance);
+      magnataSpeak({ data: { text } })
+        .then((result) => {
+          if (result.audioBase64) {
+            playAudio(`data:audio/mpeg;base64,${result.audioBase64}`, after);
+          } else {
+            after?.();
+          }
+        })
+        .catch(() => after?.());
     },
-    [voiceOn],
+    [voiceOn, playAudio],
   );
 
   const stopListening = useCallback(() => {
@@ -170,13 +184,25 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
     }
     const recognition = new Recognition();
     recognition.lang = "pt-BR";
-    recognition.interimResults = false;
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.onstart = () => setListening(true);
+    recognition.onend = () => {
+      setListening(false);
+      // Ligação continua: volta a ouvir sozinho depois de cada frase.
+      if (callRef.current && modeRef.current === "voz" && !busyRef.current) {
+        window.setTimeout(() => startListeningRef.current(), 350);
+      }
+    };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     recognition.onresult = (event: any) => {
-      const transcript = event.results?.[0]?.[0]?.transcript ?? "";
-      setListening(false);
-      if (transcript) void sendRef.current(transcript);
-      else if (callRef.current) window.setTimeout(() => startListeningRef.current(), 400);
+      const result = event.results?.[event.results.length - 1];
+      const transcript = result?.[0]?.transcript ?? "";
+      if (transcript) setHeard(transcript);
+      if (result?.isFinal && transcript.trim()) {
+        setListening(false);
+        void sendRef.current(transcript.trim());
+      }
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     recognition.onerror = (event: any) => {
@@ -199,7 +225,6 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
       }
     };
     recognitionRef.current = recognition;
-    setListening(true);
     try {
       recognition.start();
     } catch {
@@ -214,20 +239,37 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
   // ligação ouvindo. Se o navegador exigir toque/permissão, o primeiro
   // toque ativa, saúda e entra em ligação — sem quebrar.
   const greetByVoice = useCallback(() => {
-    if (greetedRef.current || modeRef.current === "texto") return;
-    greetedRef.current = true;
-    setGreeted(true);
-    callRef.current = true;
-    setCallActive(true);
-    const todayKey = `magnata-alert-${new Date().toISOString().slice(0, 10)}`;
-    const extra =
-      alertRef.current && window.localStorage.getItem(todayKey) !== "1" ? ` ${alertRef.current}` : "";
-    if (extra) { window.localStorage.setItem(todayKey, "1"); alertSpokenRef.current = true; }
-    speak(
-      `${greetingPhrase(new Date().getHours(), treatmentRef.current)}${extra}`,
-      () => startListeningRef.current(),
-    );
-  }, [speak]);
+    if (greetedRef.current || modeRef.current === "texto" || !voiceOn) return;
+    const audio = new Audio(greetingAudioPath(new Date().getHours(), treatmentRef.current));
+    audioRef.current = audio;
+    const seq = ++speakSeqRef.current;
+    audio.onplay = () => {
+      // Só agora saudou de verdade: entra em ligação ouvindo.
+      greetedRef.current = true;
+      setGreeted(true);
+      callRef.current = true;
+      setCallActive(true);
+      setSpeaking(true);
+    };
+    audio.onended = () => {
+      if (seq !== speakSeqRef.current) return;
+      setSpeaking(false);
+      const todayKey = `magnata-alert-${new Date().toISOString().slice(0, 10)}`;
+      const extra =
+        alertRef.current && window.localStorage.getItem(todayKey) !== "1" ? alertRef.current : null;
+      if (extra) {
+        window.localStorage.setItem(todayKey, "1");
+        alertSpokenRef.current = true;
+        speak(extra, () => startListeningRef.current());
+      } else {
+        startListeningRef.current();
+      }
+    };
+    audio.onerror = () => setSpeaking(false);
+    // Abriu, já fala: tenta na hora (arquivo dentro do app, sem servidor).
+    // Se o navegador bloquear autoplay, o primeiro toque toca na hora.
+    void audio.play().catch(() => setSpeaking(false));
+  }, [speak, voiceOn]);
 
   useEffect(() => {
     treatmentRef.current = treatment;
@@ -238,7 +280,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
     // senão espera o primeiro toque (não queima a saudação em silêncio).
     // Entra já falando: tenta de imediato; se o navegador bloquear o
     // áudio, o primeiro toque no MAGNATA ativa a ligação.
-    const timer = window.setTimeout(() => greetByVoice(), 350);
+    const timer = window.setTimeout(() => greetByVoice(), 0);
     const onFirstTouch = (event: Event) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest("textarea, input")) return; // caixinha de texto inibe a voz
@@ -265,7 +307,8 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
   }, [alert, greeted, speak]);
 
   function stopSpeaking() {
-    window.speechSynthesis?.cancel();
+    speakSeqRef.current += 1;
+    audioRef.current?.pause();
     setSpeaking(false);
   }
 
@@ -379,6 +422,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
 
   async function chooseTreatment(next: Treatment) {
     setTreatment(next);
+    window.localStorage.setItem("magnata-treatment", next);
     try {
       await setMagnataTreatment({ data: { treatment: next } });
     } catch {
@@ -426,6 +470,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
           <span className="magnata-name">MAGNATA</span>
           <span className="magnata-state" aria-live="polite">
             {state}
+            {listening && heard ? ` “${heard}”` : ""}
           </span>
         </button>
 
@@ -567,6 +612,8 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
           </Button>
         </form>
 
+        {isNativeApp() ? <NativePermissions treatment={treatment} /> : null}
+
         {messages.length > 0 ? (
           <button
             type="button"
@@ -582,5 +629,62 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
         ) : null}
       </div>
     </section>
+  );
+}
+
+/** Permissões do APK, uma por uma com botão (só no app instalado). */
+function NativePermissions({ treatment }: { treatment: Treatment }) {
+  const [status, setStatus] = useState<MagnataNativeStatus | null>(null);
+  const [note, setNote] = useState("");
+  const refresh = useCallback(() => {
+    magnataNative.status().then(setStatus).catch(() => setStatus(null));
+  }, []);
+  useEffect(refresh, [refresh]);
+  if (!status) return null;
+  const row = (
+    label: string,
+    ok: boolean,
+    action: () => Promise<void>,
+    actionLabel: string,
+  ) => (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="text-sm">
+        {label}: <strong>{ok ? "ligado" : "desligado"}</strong>
+      </span>
+      {!ok ? (
+        <Button size="sm" variant="secondary" onClick={() => void action().then(refresh)}>
+          {actionLabel}
+        </Button>
+      ) : null}
+    </div>
+  );
+  return (
+    <div className="grid gap-2 rounded-control border border-line bg-sheet p-3">
+      <p className="text-sm font-semibold">MAGNATA voando, {treatment}</p>
+      <p className="text-xs text-muted">
+        Ele só usa o que o senhor aceitar, e dá para desligar quando quiser.
+      </p>
+      {row("Voar por cima dos apps", status.overlay, () => magnataNative.requestOverlay(), "Permitir")}
+      {row("Ver a tela e tirar dúvida", status.accessibility, () => magnataNative.requestAccessibility(), "Permitir")}
+      {row("Ler notificações (Pix)", status.notificationAccess, () => magnataNative.requestNotificationAccess(), "Permitir")}
+      {status.overlay ? (
+        <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            onClick={() =>
+              void magnataNative.startOverlay()
+                .then(() => setNote("MAGNATA voando. Toque nele em qualquer app para conversar."))
+                .catch(() => setNote("Não consegui ligar o voo agora."))
+            }
+          >
+            Ligar MAGNATA voando
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => void magnataNative.stopOverlay()}>
+            Desligar
+          </Button>
+        </div>
+      ) : null}
+      {note ? <p className="text-xs text-muted" aria-live="polite">{note}</p> : null}
+    </div>
   );
 }

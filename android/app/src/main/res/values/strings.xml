@@ -1,0 +1,9 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">FinanceLab</string>
+    <string name="title_activity_main">FinanceLab</string>
+    <string name="package_name">com.financelab.app</string>
+    <string name="custom_url_scheme">com.financelab.app</string>
+    <string name="magnata_accessibility_description">Permite ao MAGNATA ver o texto da tela para tirar dúvidas em tempo real, só com a sua permissão. Você pode desligar quando quiser.</string>
+    <string name="magnata_accessibility_label">MAGNATA vendo a tela</string>
+</resources>
