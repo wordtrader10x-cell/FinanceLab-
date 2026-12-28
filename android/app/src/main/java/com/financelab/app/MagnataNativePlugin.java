@@ -9,6 +9,8 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
+import android.webkit.CookieManager;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -85,11 +87,32 @@ public class MagnataNativePlugin extends Plugin {
             return;
         }
         Intent intent = new Intent(context, MagnataOverlayService.class);
+        // Sessão do próprio usuário para o rosto flutuante conversar
+        // com o mesmo cérebro/voz fora do app. Vai só na memória do
+        // serviço (nunca gravada em arquivo, nunca chave de API).
+        try {
+            String url = getBridge().getWebView().getUrl();
+            if (url != null) {
+                java.net.URL parsed = new java.net.URL(url);
+                String origin = parsed.getProtocol() + "://" + parsed.getHost()
+                    + (parsed.getPort() > 0 ? ":" + parsed.getPort() : "");
+                intent.putExtra(MagnataOverlayService.EXTRA_SERVER_URL, origin);
+                String cookie = CookieManager.getInstance().getCookie(origin);
+                if (cookie != null) intent.putExtra(MagnataOverlayService.EXTRA_COOKIE, cookie);
+            }
+        } catch (Exception ignored) {}
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.startForegroundService(intent);
         } else {
             context.startService(intent);
         }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void requestMicrophone(PluginCall call) {
+        ActivityCompat.requestPermissions(getActivity(),
+            new String[] { Manifest.permission.RECORD_AUDIO }, 42);
         call.resolve();
     }
 

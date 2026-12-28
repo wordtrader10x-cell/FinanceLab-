@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
+import { Route as ApiMagnataNativeRouteImport } from './routes/api/magnata/native'
 import { Route as ApiMalvoWebhookRouteImport } from './routes/api/malvo/webhook'
 
 const IndexRoute = IndexRouteImport.update({
@@ -29,6 +30,11 @@ const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
   path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiMagnataNativeRoute = ApiMagnataNativeRouteImport.update({
+  id: '/api/magnata/native',
+  path: '/api/magnata/native',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiMalvoWebhookRoute = ApiMalvoWebhookRouteImport.update({
   id: '/api/malvo/webhook',
   path: '/api/malvo/webhook',
@@ -39,12 +45,14 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/magnata/native': typeof ApiMagnataNativeRoute
   '/api/malvo/webhook': typeof ApiMalvoWebhookRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/magnata/native': typeof ApiMagnataNativeRoute
   '/api/malvo/webhook': typeof ApiMalvoWebhookRoute
 }
 export interface FileRoutesById {
@@ -52,20 +60,38 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
+  '/api/magnata/native': typeof ApiMagnataNativeRoute
   '/api/malvo/webhook': typeof ApiMalvoWebhookRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/login' | '/api/auth/$' | '/api/malvo/webhook'
+  fullPaths:
+    | '/'
+    | '/login'
+    | '/api/auth/$'
+    | '/api/magnata/native'
+    | '/api/malvo/webhook'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/login' | '/api/auth/$' | '/api/malvo/webhook'
-  id: '__root__' | '/' | '/login' | '/api/auth/$' | '/api/malvo/webhook'
+  to:
+    | '/'
+    | '/login'
+    | '/api/auth/$'
+    | '/api/magnata/native'
+    | '/api/malvo/webhook'
+  id:
+    | '__root__'
+    | '/'
+    | '/login'
+    | '/api/auth/$'
+    | '/api/magnata/native'
+    | '/api/malvo/webhook'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   LoginRoute: typeof LoginRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
+  ApiMagnataNativeRoute: typeof ApiMagnataNativeRoute
   ApiMalvoWebhookRoute: typeof ApiMalvoWebhookRoute
 }
 
@@ -92,6 +118,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/magnata/native': {
+      id: '/api/magnata/native'
+      path: '/api/magnata/native'
+      fullPath: '/api/magnata/native'
+      preLoaderRoute: typeof ApiMagnataNativeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/malvo/webhook': {
       id: '/api/malvo/webhook'
       path: '/api/malvo/webhook'
@@ -106,6 +139,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   LoginRoute: LoginRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
+  ApiMagnataNativeRoute: ApiMagnataNativeRoute,
   ApiMalvoWebhookRoute: ApiMalvoWebhookRoute,
 }
 export const routeTree = rootRouteImport

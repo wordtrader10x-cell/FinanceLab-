@@ -18,6 +18,7 @@ type MagnataNativePlugin = {
   requestOverlay(): Promise<void>;
   requestAccessibility(): Promise<void>;
   requestNotificationAccess(): Promise<void>;
+  requestMicrophone(): Promise<void>;
   startOverlay(): Promise<void>;
   stopOverlay(): Promise<void>;
   lastContext(): Promise<{

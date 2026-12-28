@@ -10,6 +10,7 @@ import {
   claimsLaunchRecorded,
   deniesOwnCapability,
   goalClarificationReply,
+  goalRecordedReply,
   financeAnswer,
   greetingForHour,
   isCapabilityQuestion,
@@ -18,6 +19,7 @@ import {
   launchIntentMissingAmount,
   launchNothingPendingReply,
   launchProposalReply,
+  launchRecordedReply,
   localButlerReply,
   lojaAnswer,
   memoryAnswer,
@@ -553,3 +555,185 @@ export const magnataSpeak = createServerFn({ method: "POST" })
       return { audiosBase64, mimeType: TTS_MIME_TYPE, voiceFailed: false };
     },
   );
+
+/**
+ * MAGNATA assistente pessoal fora do app (APK, Paulo 28/12/2026):
+ * o rosto flutuante conversa por este caminho, com a sessão do
+ * próprio usuário (cookie do WebView, nunca chave no aparelho).
+ * Diferente do chat do painel, aqui NÃO há painel para executar:
+ * ordem explícita de lançar/alterar meta grava DIRETO no banco,
+ * pelo mesmo dado que o painel lê, e só então anuncia. Texto da
+ * tela de outro app vem da acessibilidade (só texto/estrutura,
+ * com permissão aceita) e entra como contexto da conversa.
+ */
+export const nativeMagnataSchema = z.object({
+  message: z.string().trim().min(1).max(4000),
+  month: monthSchema,
+  hour: z.number().int().min(0).max(23),
+  screenText: z.string().max(4000).optional(),
+  notification: z.string().max(500).optional(),
+  attachmentDataUrl: z
+    .string()
+    .max(2_500_000)
+    .regex(/^data:image\/(png|jpeg|webp);base64,/)
+    .optional(),
+});
+
+export async function handleNativeMagnata(
+  userId: string,
+  data: z.infer<typeof nativeMagnataSchema>,
+): Promise<{ reply: string; treatment: Treatment; summary: FinanceSummary }> {
+  const sql = await getSql();
+  let treatment = await readTreatment(userId);
+  const historyBefore = await readHistory(userId, 30);
+  await appendMessage(userId, "user", data.message);
+  let reply: string | null = null;
+
+  const wanted = treatmentRequest(data.message);
+  if (wanted) {
+    treatment = wanted;
+    await saveTreatment(userId, wanted);
+    reply = `Perfeitamente, ${treatment}. Passo a lhe tratar assim.`;
+  }
+
+  const t = normalize(data.message);
+  // Corrigir/desfazer o último lançamento feito pelo MAGNATA voando.
+  if (!reply && /\b(errou|corrige|corrigir|era entrada|era saida|desfaz|desfazer|apaga esse lancamento)\b/.test(t)) {
+    const rows = await sql<{ id: string; kind: string; amount_cents: number; note: string }>`
+      SELECT id, kind, amount_cents, note FROM budget_transactions
+      WHERE user_id = ${userId} AND id LIKE 'magnata-native-%'
+      ORDER BY created_at DESC LIMIT 1`;
+    const last = rows[0];
+    if (!last) {
+      reply = `Não tenho lançamento meu para corrigir aqui, ${treatment}. Nada foi mexido.`;
+    } else if (/\b(desfaz|desfazer|apaga)\b/.test(t)) {
+      await sql`DELETE FROM budget_transactions WHERE id = ${last.id} AND user_id = ${userId}`;
+      const summary = await financeSummary(userId, data.month);
+      reply = `Desfeito, ${treatment}: apaguei ${last.kind === "income" ? "a entrada" : "a saída"} de ${formatBRL(Number(last.amount_cents))} em ${last.note}. A sobra do mês agora é ${formatBRL(summary.balanceCents)}.`;
+    } else {
+      const kind = /\bentrada\b/.test(t) ? "income" : /\bsaida\b/.test(t) ? "expense" : null;
+      if (!kind) {
+        reply = `Era entrada ou saída, ${treatment}?`;
+      } else {
+        await sql`UPDATE budget_transactions SET kind = ${kind}, updated_at = now()
+          WHERE id = ${last.id} AND user_id = ${userId}`;
+        const summary = await financeSummary(userId, data.month);
+        reply = `Corrigido, ${treatment}: agora é ${kind === "income" ? "entrada" : "saída"} de ${formatBRL(Number(last.amount_cents))} em ${last.note}. A sobra do mês agora é ${formatBRL(summary.balanceCents)}.`;
+      }
+    }
+  }
+
+  // Meta: ordem com valor grava direto; sem valor, pergunta uma vez.
+  // Resposta curta depois da pergunta ("três mil") completa a ordem.
+  if (!reply) {
+    let goal = parseGoalCommand(data.message);
+    const lastAssistant = [...historyBefore].reverse().find((m) => m.role === "assistant");
+    if (!goal && lastAssistant && /Para quanto\?/.test(lastAssistant.content)) {
+      goal = parseGoalCommand(`altera a meta para ${data.message}`);
+    }
+    if (goal) {
+      await sql`
+        INSERT INTO budget_month_goals (user_id, month_key, amount_cents, updated_at)
+        VALUES (${userId}, ${data.month}, ${goal.amountCents}, now())
+        ON CONFLICT (user_id, month_key) DO UPDATE SET
+          amount_cents = EXCLUDED.amount_cents, updated_at = now()`;
+      const summary = await financeSummary(userId, data.month);
+      reply = goalRecordedReply(goal.amountCents, treatment, summary.balanceCents);
+    } else if (parseGoalClarification(data.message)) {
+      reply = goalClarificationReply(treatment);
+    }
+  }
+
+  // Lançamento: ordem explícita grava direto no banco do painel.
+  if (!reply) {
+    const proposal = parseLaunchIntent(data.message);
+    if (proposal) {
+      const id = `magnata-native-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const date = `${data.month}-${String(new Date().getDate()).padStart(2, "0")}`;
+      await sql`
+        INSERT INTO budget_transactions
+          (id, user_id, kind, amount_cents, category_id, note, transaction_date, updated_at)
+        VALUES (${id}, ${userId}, ${proposal.kind}, ${proposal.amountCents},
+          ${proposal.categoryId}, ${proposal.note}, ${date}, now())`;
+      const summary = await financeSummary(userId, data.month);
+      reply = launchRecordedReply(proposal, treatment, summary.balanceCents);
+    } else if (launchIntentMissingAmount(data.message)) {
+      reply = `Ainda não lancei nada, ${treatment}. Quanto foi?`;
+    }
+  }
+
+  const summary = await financeSummary(userId, data.month);
+  const loja = await lojaContext(userId);
+  const screen: ScreenContext = {
+    screen: data.screenText ? "tela de outro app (texto via acessibilidade)" : "fora do FinanceLab",
+    month: data.month,
+    incomeCents: summary.incomeCents,
+    expenseCents: summary.expenseCents,
+    balanceCents: summary.balanceCents,
+    goalCents: summary.goalCents,
+    transactionCount: summary.transactionCount,
+  };
+  const contextMessage = [
+    data.message,
+    data.screenText
+      ? `\n[Texto visível na tela atual do aparelho, via acessibilidade: ${data.screenText.slice(0, 2500)}]`
+      : "",
+    data.notification ? `\n[Última notificação: ${data.notification}]` : "",
+  ].join("");
+
+  if (!reply && data.attachmentDataUrl) {
+    reply = await askBrain({
+      history: historyBefore, message: contextMessage, summary, treatment,
+      attachmentDataUrl: data.attachmentDataUrl, screen, loja,
+    });
+    if (!reply) reply = `Não consegui ler essa imagem agora, ${treatment} — não vou fingir que li.`;
+  }
+  if (!reply) reply = financeAnswer(data.message, summary, treatment);
+  if (!reply) reply = lojaAnswer(data.message, loja, treatment);
+  if (!reply && isGreeting(data.message)) {
+    reply = `${greetingForHour(data.hour, treatment)} Estou aqui, ${treatment}. Neste mês sobram ${formatBRL(summary.balanceCents)}. Como posso ajudar?`;
+  }
+  if (!reply) reply = memoryAnswer(data.message, historyBefore, treatment);
+  if (!reply) {
+    reply = await askBrain({
+      history: historyBefore, message: contextMessage, summary, treatment, screen, loja,
+    });
+  }
+  if (!reply) reply = localButlerReply(data.message, summary, treatment, data.hour);
+  if (deniesOwnCapability(reply)) reply = capabilityTrapReply(treatment);
+
+  await appendMessage(userId, "assistant", reply);
+  return { reply, treatment, summary: await financeSummary(userId, data.month) };
+}
+
+/** Voz do MAGNATA para o APK: mesmos pedaços WAV do painel. */
+export async function speakMagnataText(
+  text: string,
+): Promise<{ audiosBase64: string[]; mimeType: string; voiceFailed: boolean }> {
+  const fail = (reason: string) => {
+    console.error(`[magnata-voz] falha ao gerar voz da resposta: ${reason}`);
+    return { audiosBase64: [], mimeType: TTS_MIME_TYPE, voiceFailed: true };
+  };
+  const apiKey = process.env.MAGNATA_API_KEY?.trim();
+  if (!apiKey) return fail("MAGNATA_API_KEY ausente no servidor");
+  const chunks = splitTtsText(text);
+  if (chunks.length === 0) return fail("texto vazio após limpeza");
+  const audiosBase64: string[] = [];
+  for (const [index, chunk] of chunks.entries()) {
+    try {
+      const response = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify(ttsRequestBody(chunk, process.env)),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) return fail(`Groq TTS HTTP ${response.status} no pedaço ${index + 1}/${chunks.length}`);
+      const buffer = Buffer.from(await response.arrayBuffer());
+      if (buffer.length === 0) return fail(`áudio vazio no pedaço ${index + 1}/${chunks.length}`);
+      audiosBase64.push(buffer.toString("base64"));
+    } catch (error) {
+      return fail(`erro de rede/timeout no pedaço ${index + 1}/${chunks.length}: ${error instanceof Error ? error.name : "desconhecido"}`);
+    }
+  }
+  return { audiosBase64, mimeType: TTS_MIME_TYPE, voiceFailed: false };
+}

@@ -1286,13 +1286,14 @@ function NativePermissions({ treatment }: { treatment: Treatment }) {
       {row("Voar por cima dos apps", status.overlay, () => magnataNative.requestOverlay(), "Permitir")}
       {row("Ver a tela e tirar dúvida", status.accessibility, () => magnataNative.requestAccessibility(), "Permitir")}
       {row("Ler notificações (Pix)", status.notificationAccess, () => magnataNative.requestNotificationAccess(), "Permitir")}
+      {row("Microfone para conversar voando", status.microphone, () => magnataNative.requestMicrophone(), "Permitir")}
       {status.overlay ? (
         <div className="flex flex-wrap gap-2">
           <Button
             size="sm"
             onClick={() =>
               void magnataNative.startOverlay()
-                .then(() => setNote("MAGNATA voando. Toque nele em qualquer app para conversar."))
+                .then(() => setNote("MAGNATA voando. Toque nele em qualquer app para conversar por voz, sem abrir o FinanceLab. Toque de novo para encerrar; toque longo abre o app."))
                 .catch(() => setNote("Não consegui ligar o voo agora."))
             }
           >
