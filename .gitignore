@@ -12,3 +12,7 @@ dist/
 screenshots/
 .vercel
 .env*
+
+*.keystore
+*.jks
+keystore.properties
