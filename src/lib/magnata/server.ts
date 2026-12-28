@@ -5,16 +5,23 @@ import { getSql } from "@/lib/db";
 import { formatBRL } from "@/lib/budget/model";
 import {
   capabilitiesAnswer,
+  claimsLaunchRecorded,
   financeAnswer,
   greetingForHour,
   isCapabilityQuestion,
   isGreeting,
+  launchDecision,
+  launchIntentMissingAmount,
+  launchNothingPendingReply,
+  launchProposalReply,
   localButlerReply,
   lojaAnswer,
   memoryAnswer,
   normalize,
   sanitizeHistory,
+  splitTtsText,
   ttsRequestBody,
+  TTS_MIME_TYPE,
   parseLaunchIntent,
   proactiveAlert,
   screenAnswer,
@@ -35,7 +42,9 @@ import { todayISO } from "@/lib/budget/model";
  * - Memória/histórico persistente por usuário em `magnata_messages`
  *   (migração 0003): sair e voltar não perde a conversa.
  * - Quem calcula entrada/saída/sobra é o FinanceLab (banco), nunca o modelo.
- * - Lançamento só é PROPOSTO aqui; gravar exige confirmação do usuário na tela.
+ * - Lançamento só é PROPOSTO aqui; gravar exige confirmação do usuário,
+ *   falada ("confirma") ou no toque, executada pelo painel. Este chat
+ *   nunca grava e nunca pode afirmar "lançado" (Paulo, 28/12/2026).
  * - Cérebro de conversa geral: chave SÓ no servidor, variável
  *   `MAGNATA_API_KEY` (Groq) na Vercel — cliente nunca cola chave e a chave
  *   nunca vai no chat/código. Sem a variável, o app não quebra: responde o
@@ -208,11 +217,23 @@ export const clearMagnataHistory = createServerFn({ method: "POST" })
     return { ok: true };
   });
 
-/** Registra no histórico um fato confirmado na tela (ex.: lançamento gravado). */
+/**
+ * Registra no histórico um fato confirmado na tela (ex.: lançamento
+ * gravado de verdade pelo painel) ou a fala de confirmação do usuário.
+ */
 export const recordMagnataNote = createServerFn({ method: "POST" })
-  .validator((input: unknown) => z.object({ content: z.string().trim().min(1).max(1000) }).parse(input))
+  .validator((input: unknown) =>
+    z
+      .object({
+        content: z.string().trim().min(1).max(1000),
+        role: z.enum(["user", "assistant"]).optional(),
+      })
+      .parse(input),
+  )
   .middleware([authMiddleware])
-  .handler(async ({ context, data }) => appendMessage(context.userId, "assistant", data.content));
+  .handler(async ({ context, data }) =>
+    appendMessage(context.userId, data.role ?? "assistant", data.content),
+  );
 
 async function askBrain(params: {
   history: MagnataMessage[];
@@ -234,7 +255,7 @@ async function askBrain(params: {
     "Você é o MAGNATA, assistente do FinanceLab, mordomo calmo e direto. Responda em português brasileiro, curto (1 a 3 frases), chamando o usuário de " + treatment + ".",
     "Números do dinheiro vêm SÓ deste resumo calculado pelo FinanceLab; nunca invente valor:",
     `Mês ${summary.month}: entradas ${formatBRL(summary.incomeCents)}, saídas ${formatBRL(summary.expenseCents)}, saldo ${formatBRL(summary.balanceCents)}, meta ${formatBRL(summary.goalCents)}, ${summary.transactionCount} lançamento(s).`,
-    "Você NÃO grava lançamento: se pedirem para lançar, diga o valor e peça confirmação na tela.",
+    "Você NÃO grava lançamento e NUNCA pode dizer que lançou, registrou ou gravou: quem grava é o FinanceLab depois que o usuário confirma falando ou tocando, e só ele anuncia o lançamento feito. Se pedirem para lançar, diga o valor e peça a confirmação falada. Se o usuário confirmar e não houver proposta sua nesta conversa, diga com honestidade que ainda não lançou nada e peça o valor e a descrição.",
     "Se houver imagem, DESCREVA primeiro o que você vê nela (objetos, texto, valores), de verdade, sem fingir. Se for comprovante/boleto, leia valor e descrição e proponha o lançamento pedindo confirmação; se não der para ler, diga que não conseguiu ler.",
     "Memória persistente: o histórico abaixo é a conversa real com este cliente. Retome de onde pararam, lembre os últimos passos e não peça para repetir o que já foi dito.",
     "Responda qualquer dúvida do cliente, não só finanças, como assistente pessoal financeiro.",
@@ -348,10 +369,16 @@ export const magnataChat = createServerFn({ method: "POST" })
     if (!reply) {
       proposal = parseLaunchIntent(data.message);
       if (proposal) {
-        reply =
-          proposal.kind === "expense"
-            ? `Posso lançar a saída de ${formatBRL(proposal.amountCents)} em ${proposal.note}, ${treatment}? Confirme na tela e eu gravo.`
-            : `Posso lançar a entrada de ${formatBRL(proposal.amountCents)} em ${proposal.note}, ${treatment}? Confirme na tela e eu gravo.`;
+        // Ligação de verdade: propõe falando e espera o "confirma"
+        // falado (executado pelo painel) ou o toque no botão.
+        reply = launchProposalReply(proposal, treatment);
+      } else if (launchIntentMissingAmount(data.message)) {
+        reply = `Ainda não lancei nada, ${treatment}. Quanto foi e onde foi? Eu proponho o valor e ${treatment === "madame" ? "a senhora" : "o senhor"} confirma falando.`;
+      } else if (launchDecision(data.message) !== null) {
+        // "Confirma"/"cancela" chegando aqui = não há proposta pendente
+        // no painel (a pendente é executada lá, sem passar pelo cérebro).
+        // Honesto: nada foi lançado, nada de fingir gravação.
+        reply = launchNothingPendingReply(treatment);
       }
     }
 
@@ -411,36 +438,71 @@ export const magnataChat = createServerFn({ method: "POST" })
       reply = localButlerReply(data.message, summary, treatment, data.hour);
     }
 
+    // Trava anti-fachada (Paulo, 28/12/2026: "ele fala que lançou, mas
+    // não lançou nada"): este chat nunca grava lançamento, então
+    // nenhuma resposta daqui pode afirmar que lançou. Quem anuncia
+    // "lançado" é o painel, depois de gravar de verdade.
+    if (claimsLaunchRecorded(reply)) {
+      reply = proposal
+        ? launchProposalReply(proposal, treatment)
+        : launchNothingPendingReply(treatment);
+    }
+
     const assistantMessage = await appendMessage(userId, "assistant", reply);
     return { userMessage, assistantMessage, treatment, summary, proposal, brainConfigured };
   });
 
 /**
  * Voz grave de resposta gerada no servidor (Groq TTS, mesma chave do
- * cérebro). Devolve áudio pronto para o app tocar; sem chave ou com
- * falha, devolve null e o app mostra o texto — nunca cai para a voz
- * robótica/feminina do navegador.
+ * cérebro). Devolve os pedaços de áudio (WAV, <=200 caracteres cada,
+ * limite do Orpheus) para o app tocar em sequência. Falha NÃO é
+ * silenciosa: registra no log do servidor (sem chave, sem o texto da
+ * conversa) e devolve `voiceFailed` para o app avisar com honestidade
+ * que a resposta ficou escrita — nunca cai para a voz robótica/
+ * feminina do navegador.
  */
 export const magnataSpeak = createServerFn({ method: "POST" })
   .validator((input: unknown) =>
-    z.object({ text: z.string().trim().min(1).max(1000) }).parse(input),
+    z.object({ text: z.string().trim().min(1).max(4000) }).parse(input),
   )
   .middleware([authMiddleware])
-  .handler(async ({ data }): Promise<{ audioBase64: string | null }> => {
-    const apiKey = process.env.MAGNATA_API_KEY?.trim();
-    if (!apiKey) return { audioBase64: null };
-    try {
-      const response = await fetch("https://api.groq.com/openai/v1/audio/speech", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(ttsRequestBody(data.text, process.env)),
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok) return { audioBase64: null };
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.length === 0) return { audioBase64: null };
-      return { audioBase64: buffer.toString("base64") };
-    } catch {
-      return { audioBase64: null };
-    }
-  });
+  .handler(
+    async ({
+      data,
+    }): Promise<{ audiosBase64: string[]; mimeType: string; voiceFailed: boolean }> => {
+      const fail = (reason: string) => {
+        console.error(`[magnata-voz] falha ao gerar voz da resposta: ${reason}`);
+        return { audiosBase64: [], mimeType: TTS_MIME_TYPE, voiceFailed: true };
+      };
+      const apiKey = process.env.MAGNATA_API_KEY?.trim();
+      if (!apiKey) return fail("MAGNATA_API_KEY ausente no servidor");
+      const chunks = splitTtsText(data.text);
+      if (chunks.length === 0) return fail("texto vazio após limpeza");
+      const audiosBase64: string[] = [];
+      for (const [index, chunk] of chunks.entries()) {
+        try {
+          const response = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+            method: "POST",
+            headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+            body: JSON.stringify(ttsRequestBody(chunk, process.env)),
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (!response.ok) {
+            // Status ajuda a diagnosticar (ex.: termos do modelo não
+            // aceitos na conta, modelo/voz inválidos) sem vazar segredo.
+            return fail(`Groq TTS HTTP ${response.status} no pedaço ${index + 1}/${chunks.length}`);
+          }
+          const buffer = Buffer.from(await response.arrayBuffer());
+          if (buffer.length === 0) return fail(`áudio vazio no pedaço ${index + 1}/${chunks.length}`);
+          audiosBase64.push(buffer.toString("base64"));
+        } catch (error) {
+          return fail(
+            `erro de rede/timeout no pedaço ${index + 1}/${chunks.length}: ${
+              error instanceof Error ? error.name : "desconhecido"
+            }`,
+          );
+        }
+      }
+      return { audiosBase64, mimeType: TTS_MIME_TYPE, voiceFailed: false };
+    },
+  );

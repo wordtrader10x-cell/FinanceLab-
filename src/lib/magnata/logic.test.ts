@@ -3,11 +3,15 @@ import assert from "node:assert/strict";
 import {
   capabilitiesAnswer,
   financeAnswer,
+  freshListeningState,
   greetingAudioPath,
   greetingForHour,
+  LISTENING_SILENCE_MS,
   MAGNATA_VOICE_RATE,
   isCapabilityQuestion,
   nextListeningAction,
+  splitTtsText,
+  TTS_MAX_CHARS,
   routeToBrain,
   memoryAnswer,
   sanitizeHistory,
@@ -19,6 +23,14 @@ import {
   proactiveAlert,
   screenAnswer,
   parseLaunchIntent,
+  parseSpokenAmountCents,
+  launchDecision,
+  launchIntentMissingAmount,
+  launchProposalReply,
+  launchRecordedReply,
+  launchCancelledReply,
+  launchNothingPendingReply,
+  claimsLaunchRecorded,
   treatmentRequest,
   type FinanceSummary,
   type LojaContext,
@@ -90,6 +102,90 @@ describe("MAGNATA — proposta de lançamento (só com confirmação)", () => {
   it("sem valor ou sem intenção, não propõe nada", () => {
     assert.equal(parseLaunchIntent("lança um gasto no mercado"), null);
     assert.equal(parseLaunchIntent("quanto sobra?"), null);
+    assert.equal(launchIntentMissingAmount("lança um gasto no mercado"), true);
+    assert.equal(launchIntentMissingAmount("quanto sobra?"), false);
+  });
+  it("valor falado por extenso, como sai da transcrição de voz", () => {
+    assert.equal(parseSpokenAmountCents("cinquenta reais"), 5_000);
+    assert.equal(parseSpokenAmountCents("mil e duzentos reais"), 120_000);
+    assert.equal(parseSpokenAmountCents("cento e vinte e cinco"), 12_500);
+    assert.equal(parseSpokenAmountCents("cinquenta reais e cinquenta centavos"), 5_050);
+    // "um gasto"/"um cliente" não viram R$ 1,00.
+    assert.equal(parseSpokenAmountCents("lança um gasto no mercado"), null);
+    const falado = parseLaunchIntent("lança cinquenta reais no mercado");
+    assert.equal(falado?.kind, "expense");
+    assert.equal(falado?.amountCents, 5_000);
+    assert.equal(falado?.categoryId, "alimentacao");
+    assert.equal(falado?.note, "Mercado");
+    const entrada = parseLaunchIntent("recebi mil e duzentos de um cliente");
+    assert.equal(entrada?.kind, "income");
+    assert.equal(entrada?.amountCents, 120_000);
+  });
+  it("formato falado curto e valor certo, sem dado errado", () => {
+    const curto = parseLaunchIntent("50 no mercado");
+    assert.equal(curto?.kind, "expense");
+    assert.equal(curto?.amountCents, 5_000);
+    assert.equal(curto?.categoryId, "alimentacao");
+    assert.equal(curto?.note, "Mercado");
+    const farmacia = parseLaunchIntent("vinte reais na farmácia");
+    assert.equal(farmacia?.amountCents, 2_000);
+    assert.equal(farmacia?.categoryId, "saude");
+    // Dia do mês não rouba o valor.
+    assert.equal(parseLaunchIntent("dia 5 paguei 50 no mercado")?.amountCents, 5_000);
+    assert.equal(parseLaunchIntent("recebi 1.200 de um cliente")?.amountCents, 120_000);
+    assert.equal(parseLaunchIntent("gastei 49,90 no mercado")?.amountCents, 4_990);
+    // Menção solta a conta não vira lançamento.
+    assert.equal(parseLaunchIntent("minha conta tem 50"), null);
+  });
+});
+
+describe("MAGNATA — confirmar falando grava; nunca diz lançado sem gravar", () => {
+  it("entende confirmação falada/digitada", () => {
+    for (const fala of ["confirma", "confirmo", "pode lançar", "sim", "lança aí", "pode gravar", "isso mesmo", "ok", "sim, confirma por favor"])
+      assert.equal(launchDecision(fala), "confirm", fala);
+  });
+  it("entende cancelamento falado/digitado", () => {
+    for (const fala of ["não", "cancela", "cancelar", "não lança", "deixa pra lá", "não quero"])
+      assert.equal(launchDecision(fala), "cancel", fala);
+  });
+  it("ressalva ou conversa comum não confirma nada", () => {
+    assert.equal(launchDecision("sim, mas muda o valor para 60"), null);
+    assert.equal(launchDecision("quanto sobra?"), null);
+    assert.equal(launchDecision("lança 50 no mercado"), null);
+    assert.equal(launchDecision(""), null);
+  });
+  it("proposta pede confirmação falada e não afirma lançamento", () => {
+    const proposal = parseLaunchIntent("lança cinquenta reais no mercado")!;
+    const reply = launchProposalReply(proposal, "senhor");
+    assert.match(reply, /Posso lançar a saída de R\$\s?50,00 em Mercado/);
+    assert.match(reply, /confirma/);
+    assert.equal(claimsLaunchRecorded(reply), false);
+  });
+  it("só anuncia lançado com sobra nova real; pendente é honesto", () => {
+    const proposal = parseLaunchIntent("50 no mercado")!;
+    const ok = launchRecordedReply(proposal, "senhor", -5_000);
+    assert.match(ok, /^Lançado, senhor: saída de R\$\s?50,00 em Mercado/);
+    assert.match(ok, /sobra do mês agora é -R\$\s?50,00/);
+    assert.doesNotMatch(ok, /pendente/);
+    const pendente = launchRecordedReply(proposal, "senhor", -5_000, true);
+    assert.match(pendente, /salvo neste aparelho; a sincronização ficou pendente/);
+    assert.match(launchCancelledReply("senhor"), /Não lancei nada/);
+    assert.match(launchNothingPendingReply("senhor"), /Ainda não lancei nada/);
+  });
+  it("trava anti-fachada reconhece afirmação de lançamento", () => {
+    for (const fala of [
+      "Pronto, senhor, lancei os 50 reais no mercado.",
+      "Foi lançado, senhor.",
+      "Lançamento gravado com sucesso.",
+      "Registrei a saída para o senhor.",
+    ])
+      assert.equal(claimsLaunchRecorded(fala), true, fala);
+    for (const fala of [
+      "Posso lançar 50 reais no mercado, senhor?",
+      "Ainda não lancei nada, senhor.",
+      "Quer que eu lance esse gasto?",
+    ])
+      assert.equal(claimsLaunchRecorded(fala), false, fala);
   });
 });
 
@@ -179,11 +275,26 @@ describe("MAGNATA — correção 28/12 tarde (11 itens)", () => {
     ]);
     assert.equal(clean.length, 2);
   });
-  it("voz de resposta é masculina grave gerada no servidor", () => {
+  it("voz de resposta é masculina grave gerada no servidor, em WAV (limite do Orpheus)", () => {
     const body = ttsRequestBody("Boa noite, senhor.");
     assert.equal(body.model, "canopylabs/orpheus-v1-english");
     assert.equal(body.voice, "troy");
-    assert.equal(body.response_format, "mp3");
+    assert.equal(body.response_format, "wav");
+    assert.ok(body.input.length <= TTS_MAX_CHARS);
+  });
+  it("resposta longa é quebrada em pedaços <=200 respeitando frases/palavras", () => {
+    const text =
+      "Boa tarde, senhor. " +
+      "O senhor gastou cinquenta reais no mercado hoje e ainda sobram trezentos reais neste mês. ".repeat(4) +
+      "Quer que eu lance mais alguma coisa?";
+    const chunks = splitTtsText(text);
+    assert.ok(chunks.length > 1);
+    for (const chunk of chunks) assert.ok(chunk.length <= 200, chunk);
+    assert.equal(chunks.join(" "), text.replace(/\s+/g, " ").trim());
+    assert.deepEqual(splitTtsText("   "), []);
+    assert.deepEqual(splitTtsText("Oi, senhor."), ["Oi, senhor."]);
+    const longWord = splitTtsText("a".repeat(450));
+    assert.deepEqual(longWord.map((c) => c.length), [200, 200, 50]);
   });
   it("velocidade da voz é 1,2x (Paulo aprovou a voz e mandou só acelerar)", () => {
     assert.equal(MAGNATA_VOICE_RATE, 1.2);
@@ -229,27 +340,63 @@ describe("MAGNATA — roteamento (Paulo, 28/12/2026 15:13)", () => {
   });
 });
 
-describe("MAGNATA — escuta real (Paulo, 28/12/2026 15:14)", () => {
-  it("'Fala comigo, magnata' parcial sem final dispara resposta no fim", () => {
-    let s = { heard: "", sent: false, silentCycles: 0 };
-    let r = nextListeningAction(s, { type: "interim", transcript: "Fala comigo, magnata" });
+describe("MAGNATA — escuta sem interromper (Paulo, 28/12/2026)", () => {
+  it("não envia no final nem em pausa curta; envia após a pausa clara", () => {
+    let s = freshListeningState();
+    let r = nextListeningAction(s, { type: "interim", transcript: "lança cinquenta", at: 1_000 });
+    assert.equal(r.action.type, "wait");
     s = r.state;
-    r = nextListeningAction(s, { type: "end" });
+    // Android fecha a frase no meio: final NÃO pode disparar resposta.
+    r = nextListeningAction(s, { type: "final", transcript: "lança cinquenta no mercado", at: 1_800 });
+    assert.equal(r.action.type, "wait");
+    s = r.state;
+    // Pausa curta (800ms): continua ouvindo, sem enviar.
+    r = nextListeningAction(s, { type: "silence", at: 2_600 });
+    assert.equal(r.action.type, "wait");
+    // Reconhecimento encerrou na pausa curta: reinicia preservando o ouvido.
+    r = nextListeningAction(s, { type: "end", at: 2_700 });
+    assert.equal(r.action.type, "restart");
+    assert.equal(r.state.heard, "lança cinquenta no mercado");
+    s = r.state;
+    // Ele continua falando depois da pausa: acumula, não envia ainda.
+    r = nextListeningAction(s, {
+      type: "interim",
+      transcript: "lança cinquenta no mercado e vinte na farmácia",
+      at: 3_200,
+    });
+    assert.equal(r.action.type, "wait");
+    s = r.state;
+    // Pausa clara de silêncio: agora sim, envia a fala inteira uma vez.
+    r = nextListeningAction(s, { type: "silence", at: 3_200 + LISTENING_SILENCE_MS });
+    assert.deepEqual(r.action, {
+      type: "send",
+      transcript: "lança cinquenta no mercado e vinte na farmácia",
+    });
+    assert.equal(nextListeningAction(r.state, { type: "end", at: 9_999 }).action.type, "wait");
+  });
+  it("parcial sem final também espera a pausa e depois responde", () => {
+    let r = nextListeningAction(freshListeningState(), {
+      type: "interim",
+      transcript: "Fala comigo, magnata",
+      at: 0,
+    });
+    r = nextListeningAction(r.state, { type: "end", at: 500 });
+    assert.equal(r.action.type, "restart");
+    r = nextListeningAction(r.state, { type: "silence", at: LISTENING_SILENCE_MS });
     assert.deepEqual(r.action, { type: "send", transcript: "Fala comigo, magnata" });
   });
-  it("final dispara uma vez só; silêncio repetido pede toque", () => {
-    let s = { heard: "", sent: false, silentCycles: 0 };
-    let r = nextListeningAction(s, { type: "final", transcript: "quanto sobra?" });
-    assert.equal(r.action.type, "send");
-    r = nextListeningAction(r.state, { type: "end" });
-    assert.equal(r.action.type, "wait");
-    s = { heard: "", sent: false, silentCycles: 0 };
-    for (let i = 0; i < 2; i++) {
-      r = nextListeningAction(s, { type: "end" }); s = r.state;
-      assert.equal(r.action.type, "restart");
-    }
-    r = nextListeningAction(s, { type: "timeout" });
+  it("silêncio total repetido pede toque, sem ficar ouvindo para sempre", () => {
+    let s = freshListeningState();
+    let r = nextListeningAction(s, { type: "end", at: 0 });
+    assert.equal(r.action.type, "restart");
+    s = r.state;
+    r = nextListeningAction(s, { type: "end", at: 1 });
+    assert.equal(r.action.type, "restart");
+    r = nextListeningAction(r.state, { type: "timeout", at: 2 });
     assert.equal(r.action.type, "ask-touch");
-    assert.equal(nextListeningAction(s, { type: "error", error: "not-allowed" }).action.type, "ask-touch");
+    assert.equal(
+      nextListeningAction(freshListeningState(), { type: "error", error: "not-allowed" }).action.type,
+      "ask-touch",
+    );
   });
 });

@@ -284,10 +284,23 @@ function Planner() {
           expenseCents={expenses}
           balanceCents={balance}
           onConfirmLaunch={(draft) => {
+            // Mesmo caminho do formulário: grava local na hora (painel e
+            // saldo mudam já) e sincroniza; falha mantém o lançamento
+            // local e mostra sincronização pendente, sem fingir.
             const id = addTransaction(draft);
-            void saveBudgetTransaction({ data: { ...draft, id } })
-              .then(() => setSyncMessage("Conta sincronizada"))
-              .catch(() => setSyncMessage("Alteração salva neste aparelho; sincronização pendente."));
+            const balanceCents = draft.date.startsWith(month)
+              ? balance + (draft.kind === "income" ? draft.amountCents : -draft.amountCents)
+              : balance;
+            const synced = saveBudgetTransaction({ data: { ...draft, id } })
+              .then(() => {
+                setSyncMessage("Conta sincronizada");
+                return true;
+              })
+              .catch(() => {
+                setSyncMessage("Alteração salva neste aparelho; sincronização pendente.");
+                return false;
+              });
+            return { balanceCents, synced };
           }}
         />
 

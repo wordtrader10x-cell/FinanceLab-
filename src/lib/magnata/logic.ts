@@ -58,30 +58,259 @@ const INCOME_HINTS: Array<[RegExp, string]> = [
   [/rendimento|juros|dividendo/, "rendimentos"],
 ];
 
+const NUMBER_WORDS: Record<string, number> = {
+  zero: 0, um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5,
+  seis: 6, sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12, treze: 13,
+  quatorze: 14, catorze: 14, quinze: 15, dezesseis: 16, dezessete: 17,
+  dezoito: 18, dezenove: 19, vinte: 20, trinta: 30, quarenta: 40,
+  cinquenta: 50, sessenta: 60, setenta: 70, oitenta: 80, noventa: 90,
+  cem: 100, cento: 100, duzentos: 200, duzentas: 200, trezentos: 300,
+  trezentas: 300, quatrocentos: 400, quatrocentas: 400, quinhentos: 500,
+  quinhentas: 500, seiscentos: 600, seiscentas: 600, setecentos: 700,
+  setecentas: 700, oitocentos: 800, oitocentas: 800, novecentos: 900,
+  novecentas: 900,
+};
+
+/** Avalia uma sequência falada: "mil e duzentos", "cento e vinte e cinco". */
+function spokenNumberValue(words: string[]): number | null {
+  let total = 0;
+  let current = 0;
+  let seen = false;
+  for (const word of words) {
+    if (word === "e") continue;
+    if (word === "mil") {
+      total += (current || 1) * 1_000;
+      current = 0;
+      seen = true;
+    } else if (word === "milhao" || word === "milhoes") {
+      total += (current || 1) * 1_000_000;
+      current = 0;
+      seen = true;
+    } else if (word in NUMBER_WORDS) {
+      current += NUMBER_WORDS[word];
+      seen = true;
+    } else {
+      return null;
+    }
+  }
+  return seen ? total + current : null;
+}
+
 /**
- * Entende "lança um gasto de 50 no mercado" / "recebi 200 de um cliente".
- * Só PROPÕE: quem grava é o FinanceLab, depois da confirmação do usuário.
+ * Valor falado por extenso, como sai da transcrição de voz:
+ * "cinquenta reais", "mil e duzentos", "cinquenta reais e cinquenta
+ * centavos". "Um gasto"/"um cliente" NÃO viram R$ 1,00: "um/uma"
+ * sozinho só conta colado em reais/centavos/mil.
+ */
+export function parseSpokenAmountCents(text: string): number | null {
+  const t = normalize(text);
+  const tokens = t.split(/[^a-z0-9]+/).filter(Boolean);
+  type Candidate = { cents: number; score: number };
+  const candidates: Candidate[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const first = tokens[i];
+    const isNumber = first in NUMBER_WORDS || first === "mil" || first === "milhao" || first === "milhoes";
+    if (!isNumber) continue;
+    const words: string[] = [];
+    let j = i;
+    while (j < tokens.length) {
+      const token = tokens[j];
+      if (token in NUMBER_WORDS || token === "mil" || token === "milhao" || token === "milhoes") {
+        words.push(token);
+        j++;
+      } else if (
+        token === "e" &&
+        words.length > 0 &&
+        j + 1 < tokens.length &&
+        (tokens[j + 1] in NUMBER_WORDS || tokens[j + 1] === "mil")
+      ) {
+        words.push(token);
+        j++;
+      } else break;
+    }
+    const value = spokenNumberValue(words);
+    if (value === null || value <= 0) continue;
+    const after = tokens[j];
+    const loneUm = words.length === 1 && (first === "um" || first === "uma");
+    if (loneUm && after !== "real" && after !== "reais" && after !== "centavo" && after !== "centavos") continue;
+    let cents = value * 100;
+    let score = words.length;
+    if (after === "real" || after === "reais") {
+      score += 10;
+      // "cinquenta reais e cinquenta centavos"
+      if (tokens[j + 1] === "e") {
+        const centWords: string[] = [];
+        let k = j + 2;
+        while (k < tokens.length && (tokens[k] in NUMBER_WORDS || tokens[k] === "e")) {
+          centWords.push(tokens[k]);
+          k++;
+        }
+        const centValue = spokenNumberValue(centWords);
+        if (centValue !== null && (tokens[k] === "centavo" || tokens[k] === "centavos") && centValue < 100)
+          cents += centValue;
+      }
+    } else if (after === "centavo" || after === "centavos") {
+      if (value >= 100) continue;
+      cents = value;
+      score += 10;
+    }
+    if (tokens[i - 1] === "de") score += 2;
+    candidates.push({ cents, score });
+    i = j - 1;
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0].cents;
+}
+
+/** Valor em algarismos, ignorando dia do mês ("dia 5 paguei 50"). */
+function parseNumericAmountCents(t: string): number | null {
+  const matches = [...t.matchAll(/(r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)(\s*(reais|real|centavos?))?/g)];
+  type Candidate = { cents: number; score: number };
+  const candidates: Candidate[] = [];
+  for (const money of matches) {
+    const before = t.slice(Math.max(0, (money.index ?? 0) - 12), money.index ?? 0);
+    if (/\bdia\s*$/.test(before)) continue;
+    // "1.200" é milhar, não decimal: tira os pontos de milhar antes de converter.
+    const rawMoney = /^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(money[2]) ? money[2].replace(/\./g, "") : money[2];
+    let cents = parseMoneyToCents(rawMoney);
+    if (!cents) continue;
+    let score = 0;
+    if (money[1]) score += 10;
+    if (money[4]?.startsWith("centavo")) {
+      if (cents >= 10_000) continue;
+      cents = Math.round(cents / 100);
+      score += 10;
+    } else if (money[4]) {
+      score += 10;
+      const rest = t.slice((money.index ?? 0) + money[0].length);
+      const centMatch = rest.match(/^\s+e\s+(\d{1,2})\s+centavos?\b/);
+      if (centMatch) cents += Number(centMatch[1]);
+    }
+    if (/\bde\s*$/.test(before)) score += 2;
+    candidates.push({ cents, score });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0].cents;
+}
+
+const EXPENSE_INTENT = /\b(lanca|lance|lancar|registra|registre|anota|anote|gastei|paguei|comprei|gasto|saida|despesa)\b/;
+const INCOME_INTENT = /\b(recebi|entrou|ganhei|entrada|recebimento)\b/;
+
+/**
+ * Entende "lança um gasto de 50 no mercado", "cinquenta reais no
+ * mercado", "50 no mercado" e "recebi 1.200 de um cliente".
+ * Só PROPÕE: quem grava é o FinanceLab, depois da confirmação
+ * (falada ou no toque) do usuário.
  */
 export function parseLaunchIntent(text: string): LaunchProposal | null {
   const t = normalize(text);
-  const isExpense = /(lanca|registra|anota|gastei|paguei|comprei|gasto|saida|despesa)/.test(t);
-  const isIncome = /(recebi|entrou|ganhei|entrada|recebimento)/.test(t);
+  // Sem verbo, só propõe no formato falado "50 no mercado" /
+  // "cinquenta reais na farmácia" — menção solta a "conta" não lança.
+  const hasExpenseHint =
+    EXPENSE_HINTS.some(([re]) => re.test(t)) &&
+    /(\d|reais?|centavos?)\s+(no|na|em|de|do|da|pro|pra|para)\s+/.test(t);
+  const isExpense = EXPENSE_INTENT.test(t) || hasExpenseHint;
+  const isIncome = INCOME_INTENT.test(t);
   if (!isExpense && !isIncome) return null;
 
-  const money = t.match(/(?:r\$\s*)?(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)/);
-  if (!money) return null;
-  // "1.200" é milhar, não decimal: tira os pontos de milhar antes de converter.
-  const rawMoney = /^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(money[1]) ? money[1].replace(/\./g, "") : money[1];
-  const amountCents = parseMoneyToCents(rawMoney);
+  const amountCents = parseNumericAmountCents(t) ?? parseSpokenAmountCents(t);
   if (!amountCents) return null;
 
-  const kind: Kind = isIncome && !isExpense ? "income" : "expense";
+  const kind: Kind = isIncome && !EXPENSE_INTENT.test(t) ? "income" : "expense";
   const hints = kind === "income" ? INCOME_HINTS : EXPENSE_HINTS;
   const categoryId = hints.find(([re]) => re.test(t))?.[1] ?? (kind === "income" ? "outros-entrada" : "outros-saida");
 
   const noteMatch = text.match(/(?:no|na|em|de|do|da)\s+([a-záéíóúâêôãõç][a-záéíóúâêôãõç ]{1,40})$/i);
-  const note = (noteMatch?.[1] ?? (kind === "income" ? "Entrada" : "Gasto")).trim().slice(0, 80);
+  let note = (noteMatch?.[1] ?? (kind === "income" ? "Entrada" : "Gasto")).trim();
+  // "mercado e vinte na farmácia": a nota é só o primeiro lugar.
+  note = note.split(/\s+e\s+(?=\d|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|dez|onze|doze|treze|quatorze|quinze|cem|cento|mil\b)/i)[0].trim();
+  note = note.replace(/\s+(reais|real|centavos?)$/i, "").trim().slice(0, 80);
+  if (!note) note = kind === "income" ? "Entrada" : "Gasto";
   return { kind, amountCents, categoryId, note: note.charAt(0).toUpperCase() + note.slice(1) };
+}
+
+/** Pediu para lançar, mas sem valor entendível: perguntar, nunca inventar. */
+export function launchIntentMissingAmount(text: string): boolean {
+  const t = normalize(text);
+  if (!EXPENSE_INTENT.test(t) && !INCOME_INTENT.test(t)) return false;
+  return parseLaunchIntent(text) === null;
+}
+
+export type LaunchDecision = "confirm" | "cancel" | null;
+
+/**
+ * Confirmação/cancelamento falado ou digitado da proposta pendente.
+ * Ligação de verdade: propôs falando, Paulo confirma falando
+ * ("confirma", "pode lançar", "sim", "lança aí") e grava; "não"/
+ * "cancela" cancela. Frase com ressalva ("sim, mas muda o valor")
+ * não é confirmação simples.
+ */
+export function launchDecision(text: string): LaunchDecision {
+  const t = normalize(text).replace(/[.!?,;:]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!t || t.length > 60) return null;
+  if (/\b(mas|porem|so que|muda|troca|corrige|errado)\b/.test(t)) return null;
+  // Pedido novo de lançamento ("lança 50 no mercado") não é confirmação.
+  if (parseLaunchIntent(text)) return null;
+  if (
+    /^(nao|nunca|negativo)\b/.test(t) ||
+    /\b(cancela|cancelar|cancelado|nao lanca|nao grava|nao quero|deixa pra la|esquece|para com isso)\b/.test(t)
+  )
+    return "cancel";
+  if (
+    /^(sim|confirmo|confirma|confirmado|pode|pode lancar|pode gravar|lanca ai|lanca|grava ai|grava|registra ai|isso|isso mesmo|ta certo|esta certo|correto|ok|beleza|manda|vai|positivo|perfeito|fechado)\b/.test(t) &&
+    !/\b(nao|nunca)\b/.test(t)
+  )
+    return "confirm";
+  return null;
+}
+
+/** Proposta falada: espera o "confirma" falado ou o toque, sem fachada. */
+export function launchProposalReply(proposal: LaunchProposal, treatment: Treatment): string {
+  const kindLabel = proposal.kind === "expense" ? "saída" : "entrada";
+  return `Posso lançar a ${kindLabel} de ${formatBRL(proposal.amountCents)} em ${proposal.note}, ${treatment}? Fala "confirma" ou "cancela", ou toca em Confirmar lançamento.`;
+}
+
+/**
+ * Só depois de gravar de verdade no painel. `balanceCents` é a sobra
+ * nova real do mês exibido; sincronização pendente é dita com
+ * honestidade, nunca afirmada sem ter acontecido.
+ */
+export function launchRecordedReply(
+  proposal: LaunchProposal,
+  treatment: Treatment,
+  balanceCents: number,
+  syncPending = false,
+): string {
+  const kindLabel = proposal.kind === "expense" ? "saída" : "entrada";
+  const base = `Lançado, ${treatment}: ${kindLabel} de ${formatBRL(proposal.amountCents)} em ${proposal.note}. A sobra do mês agora é ${formatBRL(balanceCents)}.`;
+  return syncPending
+    ? `${base} Está salvo neste aparelho; a sincronização ficou pendente.`
+    : base;
+}
+
+export function launchCancelledReply(treatment: Treatment): string {
+  return `Cancelado, ${treatment}. Não lancei nada.`;
+}
+
+/** Confirmação sem proposta pendente: honesto, nada foi lançado. */
+export function launchNothingPendingReply(treatment: Treatment): string {
+  return `Não tenho nenhum lançamento esperando confirmação agora, ${treatment}. Ainda não lancei nada. Me diga o valor e onde foi, que eu proponho e ${treatment === "madame" ? "a senhora" : "o senhor"} confirma.`;
+}
+
+/**
+ * O cérebro/local NUNCA pode afirmar que lançou: quem grava é o
+ * FinanceLab após a confirmação, e só ele anuncia "lançado".
+ * (Defeito 28/12/2026: "ele fala que lançou, mas não lançou nada".)
+ */
+export function claimsLaunchRecorded(text: string): boolean {
+  // Negação honesta ("ainda não lancei nada") não é afirmação.
+  const t = normalize(text).replace(/\bnao (lancei|registrei|gravei|anotei)\b[^.!?]*/g, "");
+  return /\b(lancei|registrei|gravei|anotei)\b/.test(t) ||
+    /\b(foi|esta|ficou) (lancado|registrado|gravado|anotado)\b/.test(t) ||
+    /\blancamento (feito|gravado|registrado|concluido)\b/.test(t) ||
+    /^lancado\b/.test(t.trim());
 }
 
 /**
@@ -415,33 +644,95 @@ export function greetingAudioPath(hour: number, treatment: Treatment): string {
  * reprovação de Paulo 28/12/2026): TTS masculino grave via Groq, mesma
  * chave do cérebro. Saudação é a pré-gravada brasileira aprovada;
  * resposta dinâmica usa esta voz grave de mordomo, tocada a 1,2x.
- * Sem chave, silêncio honesto
- * com texto na tela — nunca voz feminina nem robótica fingindo.
+ *
+ * Correção 28/12/2026 (teste no A06: respondia só por escrito): o
+ * Orpheus só aceita WAV e até 200 caracteres por pedido. Pedir MP3
+ * com texto longo fazia o servidor recusar e a resposta caía no
+ * texto em silêncio. Agora a resposta é quebrada em pedaços de até
+ * 200 caracteres e tocada em sequência.
  */
+export const TTS_MAX_CHARS = 200;
+export const TTS_MIME_TYPE = "audio/wav";
+
+export function cleanTtsText(text: string): string {
+  return text.replace(/[📎*_#]/gu, "").replace(/\s+/g, " ").trim();
+}
+
+/** Quebra o texto em pedaços <= maxChars, respeitando frases e palavras. */
+export function splitTtsText(text: string, maxChars: number = TTS_MAX_CHARS): string[] {
+  const clean = cleanTtsText(text);
+  if (!clean) return [];
+  const limit = Math.max(1, Math.floor(maxChars));
+  // Frases com a pontuação; frase longa demais cai para palavras.
+  const sentences = clean.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? [clean];
+  const pieces: string[] = [];
+  for (const sentence of sentences) {
+    const trimmed = sentence.trim();
+    if (!trimmed) continue;
+    if (trimmed.length <= limit) {
+      pieces.push(trimmed);
+      continue;
+    }
+    let current = "";
+    for (const word of trimmed.split(" ")) {
+      if (word.length > limit) {
+        if (current) pieces.push(current);
+        for (let i = 0; i < word.length; i += limit) pieces.push(word.slice(i, i + limit));
+        current = "";
+      } else if (!current) {
+        current = word;
+      } else if (current.length + 1 + word.length <= limit) {
+        current = `${current} ${word}`;
+      } else {
+        pieces.push(current);
+        current = word;
+      }
+    }
+    if (current) pieces.push(current);
+  }
+  // Junta pedaços vizinhos quando cabem juntos (menos pedidos, fala fluida).
+  const chunks: string[] = [];
+  for (const piece of pieces) {
+    const last = chunks[chunks.length - 1];
+    if (last && last.length + 1 + piece.length <= limit) chunks[chunks.length - 1] = `${last} ${piece}`;
+    else chunks.push(piece);
+  }
+  return chunks;
+}
+
 export function ttsRequestBody(text: string, env: Record<string, string | undefined> = {}) {
   return {
     model: env.MAGNATA_TTS_MODEL?.trim() || "canopylabs/orpheus-v1-english",
     voice: env.MAGNATA_TTS_VOICE?.trim() || "troy",
-    input: text.replace(/[📎*_#]/g, "").slice(0, 900),
-    response_format: "mp3",
+    input: cleanTtsText(text).slice(0, TTS_MAX_CHARS),
+    response_format: "wav",
   };
 }
 
 /**
- * Escuta real (Paulo, 28/12/2026 15:14): "Fala comigo, magnata" ficou
- * só em "Ouvindo você", sem responder. No Android o reconhecimento
- * muitas vezes entrega só transcrição parcial e encerra sem "final":
- * a parcial ouvida TEM que disparar a resposta. Sem fala nenhuma,
- * estado honesto: volta a ouvir poucas vezes e depois pede toque —
- * nunca "ouvindo" parado para sempre.
+ * Escuta real (Paulo, 28/12/2026): ele interrompia — respondia antes
+ * de Paulo terminar de falar. A escuta acumula a transcrição e só
+ * envia depois de uma pausa clara de silêncio (janela generosa após
+ * a última fala). Se o reconhecimento encerrar numa pausa curta,
+ * reinicia preservando o já ouvido. Nunca envia parcial no meio da
+ * frase, nem no evento "final" (o Android fecha frases no meio).
+ * Sem fala nenhuma, estado honesto: volta a ouvir poucas vezes e
+ * depois pede toque — nunca "ouvindo" parado para sempre.
  */
-export type ListeningState = { heard: string; sent: boolean; silentCycles: number };
+export type ListeningState = {
+  heard: string;
+  sent: boolean;
+  silentCycles: number;
+  /** Instante (ms) da última transcrição recebida; null = ainda sem fala. */
+  lastSpeechAt: number | null;
+};
 export type ListeningEvent =
-  | { type: "interim"; transcript: string }
-  | { type: "final"; transcript: string }
-  | { type: "end" }
-  | { type: "error"; error: string }
-  | { type: "timeout" };
+  | { type: "interim"; transcript: string; at?: number }
+  | { type: "final"; transcript: string; at?: number }
+  | { type: "end"; at?: number }
+  | { type: "error"; error: string; at?: number }
+  | { type: "timeout"; at?: number }
+  | { type: "silence"; at?: number };
 export type ListeningAction =
   | { type: "send"; transcript: string }
   | { type: "restart" }
@@ -449,38 +740,48 @@ export type ListeningAction =
   | { type: "wait" };
 
 export const MAX_SILENT_CYCLES = 3;
+/** Pausa de silêncio que marca "terminou de falar" (Paulo, 28/12/2026). */
+export const LISTENING_SILENCE_MS = 2_000;
+
+export function freshListeningState(silentCycles = 0): ListeningState {
+  return { heard: "", sent: false, silentCycles, lastSpeechAt: null };
+}
 
 export function nextListeningAction(
   state: ListeningState,
   event: ListeningEvent,
 ): { state: ListeningState; action: ListeningAction } {
-  if (event.type === "interim") {
-    return { state: { ...state, heard: event.transcript }, action: { type: "wait" } };
-  }
-  if (event.type === "final") {
-    const transcript = event.transcript.trim() || state.heard.trim();
-    if (transcript && !state.sent)
-      return {
-        state: { heard: transcript, sent: true, silentCycles: 0 },
-        action: { type: "send", transcript },
-      };
-    return { state, action: { type: "wait" } };
+  if (state.sent) return { state, action: { type: "wait" } };
+  if (event.type === "interim" || event.type === "final") {
+    const transcript = event.transcript.trim();
+    if (!transcript) return { state, action: { type: "wait" } };
+    // Só acumula e espera a pausa: final de frase não é fim da fala.
+    return {
+      state: { ...state, heard: transcript, silentCycles: 0, lastSpeechAt: event.at ?? state.lastSpeechAt },
+      action: { type: "wait" },
+    };
   }
   if (event.type === "error" && (event.error === "not-allowed" || event.error === "service-not-allowed")) {
     return { state: { ...state, silentCycles: MAX_SILENT_CYCLES }, action: { type: "ask-touch" } };
   }
-  // end / timeout / erro sem fala: parcial ouvida responde; silêncio
-  // conta ciclo e, no limite, pede toque em vez de fingir escuta.
   const heard = state.heard.trim();
-  if (heard && !state.sent)
-    return {
-      state: { heard, sent: true, silentCycles: 0 },
-      action: { type: "send", transcript: heard },
-    };
-  if (state.sent) return { state, action: { type: "wait" } };
+  if (heard) {
+    const silenceMs =
+      event.at !== undefined && state.lastSpeechAt !== null ? event.at - state.lastSpeechAt : null;
+    if (silenceMs !== null && silenceMs >= LISTENING_SILENCE_MS)
+      return {
+        state: { ...state, heard, sent: true, silentCycles: 0 },
+        action: { type: "send", transcript: heard },
+      };
+    // Pausa curta ou sem relógio: continua ouvindo, sem perder o ouvido.
+    // (silence = só conferindo a janela; end/timeout/erro = reiniciar)
+    return { state, action: event.type === "silence" ? { type: "wait" } : { type: "restart" } };
+  }
+  if (event.type === "silence") return { state, action: { type: "wait" } };
+  // Sem fala nenhuma: conta ciclo e, no limite, pede toque.
   const silentCycles = state.silentCycles + 1;
   return {
-    state: { heard: "", sent: false, silentCycles },
+    state: { ...freshListeningState(silentCycles) },
     action: silentCycles >= MAX_SILENT_CYCLES ? { type: "ask-touch" } : { type: "restart" },
   };
 }
