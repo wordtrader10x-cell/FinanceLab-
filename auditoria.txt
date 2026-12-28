@@ -1,0 +1,43 @@
+===== STATUS GIT =====
+ M .gitignore
+ M scripts/check-auth-invariant.test.mjs
+ M scripts/with-app-env.test.mjs
+ M src/lib/auth/server.ts
+?? "-maxdepth 4 -type f -printf -p (-s bytes)\\n"
+?? "-name vercel.json ) \\"
+?? auditoria.txt
+?? "rc server scripts vite.config.ts"
+?? t
+===== RESUMO DAS ALTERAÇÕES =====
+ .gitignore                            |  2 ++
+ scripts/check-auth-invariant.test.mjs |  4 ++--
+ scripts/with-app-env.test.mjs         | 22 ++++++++++++++--------
+ src/lib/auth/server.ts                | 17 ++++++++---------
+ 4 files changed, 26 insertions(+), 19 deletions(-)
+===== AUTENTICAÇÃO =====
+8	9	src/lib/auth/server.ts
+===== SCRIPTS =====
+2	2	scripts/check-auth-invariant.test.mjs
+14	8	scripts/with-app-env.test.mjs
+===== VARIÁVEIS (SOMENTE NOMES) =====
+import.meta.env.VITE_AUTH_ENABLED
+import.meta.env.VITE_STUN_URLS
+process.env.BROWSER_ALLOW_EXTERNAL_HOST
+process.env.BROWSER_SMOKE_TIMEOUT_MS
+process.env.DATABASE_URL
+process.env.GROK_CONNECTOR_ACCESS_TOKEN
+process.env.GROK_CONNECTORS_URL
+process.env.GROK_GATE_ORIGIN
+process.env.GROK_PROJECT_ID
+process.env.NODE_ENV
+process.env.PREVIEW_READY_TIMEOUT_MS
+process.env.PREVIEW_THUMBNAIL_TIMEOUT_MS
+process.env.VITE_AUTH_ENABLED
+process.env.VITE_GROK_EXTENSIONS
+process.env.VITE_PUBLIC_HOSTNAME
+===== MIGRAÇÕES =====
+migrations/0001_auth.sql
+migrations/0002_budget.sql
+migrations/auth/0001_auth.sql
+===== ARQUIVO t =====
+t: ASCII text, with escape sequences

@@ -4,9 +4,15 @@ import {
   financeAnswer,
   greetingForHour,
   greetingPhrase,
+  localButlerReply,
+  lojaAnswer,
+  pickButlerVoice,
+  proactiveAlert,
+  screenAnswer,
   parseLaunchIntent,
   treatmentRequest,
   type FinanceSummary,
+  type LojaContext,
 } from "./logic.ts";
 
 const zero: FinanceSummary = {
@@ -75,5 +81,61 @@ describe("MAGNATA — proposta de lançamento (só com confirmação)", () => {
   it("sem valor ou sem intenção, não propõe nada", () => {
     assert.equal(parseLaunchIntent("lança um gasto no mercado"), null);
     assert.equal(parseLaunchIntent("quanto sobra?"), null);
+  });
+});
+
+
+const loja: LojaContext = {
+  productCount: 2,
+  lowStock: ["Pão está acabando: restam 2"],
+  stale: [],
+  openFiadoCents: 5000,
+  overdueFiado: ["Maria está devendo R$ 50,00 desde 2026-12-20, venceu em 2026-12-27"],
+  soldTodayCents: 12000,
+  profitTodayCents: 6000,
+  salesToday: 3,
+};
+
+describe("MAGNATA — voz masculina grave, nunca feminina", () => {
+  it("exclui voz feminina e prefere masculina pt", () => {
+    const choice = pickButlerVoice([
+      { name: "Microsoft Maria", lang: "pt-BR" },
+      { name: "Microsoft Daniel", lang: "pt-BR" },
+    ]);
+    assert.equal(choice?.name, "Microsoft Daniel");
+    assert.ok((choice?.pitch ?? 1) < 0.8);
+  });
+  it("sem masculina nomeada, tom bem grave; só feminina, nenhuma", () => {
+    assert.equal(pickButlerVoice([{ name: "Google português", lang: "pt-BR" }])?.pitch, 0.5);
+    assert.equal(pickButlerVoice([{ name: "Microsoft Maria", lang: "pt-BR" }]), null);
+  });
+});
+
+describe("MAGNATA — sem mensagem técnica para o cliente", () => {
+  it("conversa local não menciona chave/servidor/cérebro", () => {
+    for (const text of ["oi", "quem é você", "me conta uma piada", "qual a capital da França?"]) {
+      const reply = localButlerReply(text, real, "senhor", 9);
+      assert.doesNotMatch(reply, /chave|servidor|cérebro|modelo|configura/i);
+    }
+  });
+});
+
+describe("MAGNATA — enxerga a tela, loja, fiado e avisa antes", () => {
+  it("responde o que está na tela sem print", () => {
+    const reply = screenAnswer("você está vendo minha tela?", {
+      screen: "orçamento de Dezembro de 2026", month: "2026-12",
+      incomeCents: real.incomeCents, expenseCents: real.expenseCents,
+      balanceCents: real.balanceCents, goalCents: real.goalCents, transactionCount: 7,
+    }, "senhor") ?? "";
+    assert.match(reply, /Estou vendo/);
+    assert.match(reply, /3\.765,44/);
+  });
+  it("responde fiado, estoque e relatório do dia com números reais", () => {
+    assert.match(lojaAnswer("quem me deve no fiado?", loja, "senhor") ?? "", /50,00/);
+    assert.match(lojaAnswer("como está o estoque?", loja, "senhor") ?? "", /Pão/);
+    assert.match(lojaAnswer("relatório de hoje", loja, "senhor") ?? "", /120,00/);
+  });
+  it("aviso proativo prioriza fiado vencido", () => {
+    assert.match(proactiveAlert(real, loja, "senhor") ?? "", /Maria/);
   });
 });

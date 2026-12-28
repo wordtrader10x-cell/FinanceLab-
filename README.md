@@ -20,11 +20,14 @@ Este repositório não provisiona um banco Neon automaticamente. Antes de public
 | `BETTER_AUTH_SECRET` | Segredo aleatório forte, único para esta aplicação (32 bytes ou mais) |
 | `BETTER_AUTH_URL` | URL pública HTTPS do app, por exemplo `https://seu-dominio.vercel.app` |
 | `VITE_AUTH_ENABLED` | `true` |
-| `MAGNATA_API_KEY` | (opcional) Chave do cérebro de conversa do MAGNATA (Groq), só no servidor. Sem ela o app não quebra: o MAGNATA responde o financeiro e diz que o cérebro não foi ligado. Cliente nunca cola chave. |
+| `MAGNATA_API_KEY` | (opcional) Chave do cérebro de conversa do MAGNATA (Groq), só na Vercel, nunca no chat/código. Sem ela o app não quebra e o cliente não vê mensagem técnica: o MAGNATA responde financeiro, loja e fiado localmente. Cliente nunca cola chave. |
 | `MAGNATA_MODEL` | (opcional) Modelo de texto do MAGNATA |
 | `MAGNATA_VISION_MODEL` | (opcional) Modelo que lê foto/print anexado |
-| `OPEN_FINANCE_PROVIDER_NAME` | (opcional) Provedor autorizado de Open Finance contratado pelo dono |
-| `OPEN_FINANCE_CONNECT_URL` | (opcional) URL HTTPS de consentimento do provedor. Sem ela, o botão de conectar banco explica honestamente e não finge conexão. Senha bancária nunca passa pelo FinanceLab. |
+| `MALVO_CLIENT_ID` | (Open Finance) Client ID da Malvo, só na Vercel, nunca no chat |
+| `MALVO_CLIENT_SECRET` | (Open Finance) Client Secret da Malvo, só na Vercel, nunca no chat |
+| `MALVO_WEBHOOK_SECRET` | (recomendado) Segredo do header `x-malvo-webhook-secret` do webhook `/api/malvo/webhook` |
+| `MALVO_SANDBOX` | `1` mostra conectores sandbox da Malvo para teste sem conta real |
+| `APP_URL` | URL pública do app (monta a URL do webhook da Malvo) |
 
 `DATABASE_URL` precisa estar disponível durante o build, pois `npm run build` aplica as migrações. As migrações `0001_auth.sql`, `0002_budget.sql` e `0003_magnata.sql` e `0004_open_finance.sql` criam as tabelas de autenticação, orçamento, memória do MAGNATA e conexões Open Finance. O `build:vercel` roda `db:migrate` ao final (sem `DATABASE_URL`, ele pula). Não coloque credenciais no código, no Git ou em variáveis `VITE_`.
 
@@ -70,3 +73,25 @@ O pacote iOS não pode ser compilado no Kali Linux: a compilação e assinatura 
 - Nunca compartilhe `DATABASE_URL`, `BETTER_AUTH_SECRET` ou tokens.
 - Não desative a autenticação em produção.
 - As funções de servidor validam os dados recebidos e usam `authMiddleware`; o cliente nunca escolhe o `user_id`.
+
+## MAGNATA, loja e Open Finance (28/12/2026)
+
+- MAGNATA flutuante no espaço preto, voz masculina grave, entra em ligação
+  falando (primeiro toque ativa se o navegador bloquear), texto inibe a voz,
+  enxerga a tela/números atuais e avisa proativamente (fiado vencido, estoque
+  baixo, gasto acima da entrada, produto parado).
+- Loja MEI: câmera lê QR/código de barras (ou digita o código), cadastro com
+  custo/preço/estoque e aviso de margem/prejuízo — também por voz/texto:
+  "cadastra produto X custo 6,50 preço 10 estoque 12". Venda baixa estoque e
+  gera QR Pix na chave do próprio usuário. Relatório do dia incluído.
+- Caderneta de fiado MEI/PF: quem deve, quanto, desde quando e prazo;
+  cobrança educada por link do WhatsApp pronto + Pix direto na chave do
+  usuário. Nada é enviado sem o usuário confirmar; o FinanceLab nunca
+  segura dinheiro.
+- Open Finance via Malvo (~R$ 4/consentimento/mês, confirmar contrato):
+  consentimento no banco, revogável no app (Desconectar) ou no banco,
+  importação de saldos/transações sem duplicar, MAGNATA só lê. Cliente
+  conectou e usou: a cobrança do consentimento do mês fica registrada em
+  `consent_billing_events` (estrutura de assinatura em `user_subscriptions`;
+  cobrar de verdade exige gateway contratado — nenhum é fingido).
+  Sem as chaves da Malvo, o app não quebra nem finge conexão.

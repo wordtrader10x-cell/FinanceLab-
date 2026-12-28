@@ -21,6 +21,7 @@ import { deleteBudgetTransaction, importLocalBudget, initializeBudget, saveBudge
 import { SignInGate, UserButton } from "@/lib/auth/gates";
 import { MagnataPanel } from "@/components/magnata/magnata-panel";
 import { OpenFinanceCard } from "@/components/open-finance/open-finance-card";
+import { LojaPanel } from "@/components/loja/loja-panel";
 import { Link } from "@tanstack/react-router";
 
 type Filter = "all" | "income" | "expense";
@@ -278,6 +279,7 @@ function Planner() {
             rosto oficial, saudação, conversa com memória por usuário. */}
         <MagnataPanel
           month={month}
+          screen={`orçamento de ${monthLabel(month)}`}
           incomeCents={income}
           expenseCents={expenses}
           balanceCents={balance}
@@ -290,6 +292,8 @@ function Planner() {
         />
 
         <OpenFinanceCard />
+
+        <LojaPanel />
 
         <section className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)]">
           <div className="grid min-w-0 gap-4 sm:gap-6">

@@ -2,7 +2,12 @@ import { Paperclip, Phone, PhoneOff, Send, Square, Volume2, VolumeX, X } from "l
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { formatBRL, todayISO, type Transaction } from "@/lib/budget/model";
-import { greetingForHour, greetingPhrase, type LaunchProposal, type Treatment } from "@/lib/magnata/logic";
+import {
+  greetingPhrase,
+  pickButlerVoice,
+  type LaunchProposal,
+  type Treatment,
+} from "@/lib/magnata/logic";
 import {
   clearMagnataHistory,
   loadMagnata,
@@ -14,6 +19,8 @@ import {
 
 type Props = {
   month: string;
+  /** Tela/contexto visível: o MAGNATA enxerga sem precisar de print. */
+  screen?: string;
   incomeCents: number;
   expenseCents: number;
   balanceCents: number;
@@ -33,7 +40,7 @@ async function shrinkImage(file: File): Promise<Attachment> {
   return { name: file.name, dataUrl: canvas.toDataURL("image/jpeg", 0.82) };
 }
 
-export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, onConfirmLaunch }: Props) {
+export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
   const [messages, setMessages] = useState<MagnataMessage[]>([]);
   const [treatment, setTreatment] = useState<Treatment>("senhor");
   const [input, setInput] = useState("");
@@ -56,25 +63,29 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
   const busyRef = useRef(false);
   const greetedRef = useRef(false);
   const treatmentRef = useRef<Treatment>("senhor");
-  const [loadError, setLoadError] = useState("");
+  const [alert, setAlert] = useState<string | null>(null);
+  const alertRef = useRef<string | null>(null);
+  const alertSpokenRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recognitionRef = useRef<any>(null);
 
-  const hour = new Date().getHours();
-  const greeting = greetingForHour(hour, treatment);
-
   useEffect(() => {
+    // Aquece a lista de vozes (carrega assíncrono em alguns navegadores).
+    window.speechSynthesis?.getVoices();
+    window.speechSynthesis?.addEventListener?.("voiceschanged", () => window.speechSynthesis.getVoices());
     let active = true;
     loadMagnata({ data: { month } })
       .then((data) => {
         if (!active) return;
         setMessages(data.history);
         setTreatment(data.treatment);
+        setAlert(data.alert);
+        alertRef.current = data.alert;
       })
       .catch(() => {
-        if (active) setLoadError("Não consegui carregar o histórico do MAGNATA agora. O FinanceLab continua funcionando.");
+        /* Sem mensagem técnica/vermelha para o cliente: conversa segue. */
       });
     return () => {
       active = false;
@@ -102,13 +113,19 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
       }
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text.replace(/[📎*_#]/g, ""));
-      utterance.lang = "pt-BR";
-      utterance.rate = 0.96;
-      utterance.pitch = 0.72;
-      const voice = window.speechSynthesis
-        .getVoices()
-        .find((v) => v.lang.toLowerCase().startsWith("pt") && /male|mascul|daniel|ricardo|felipe/i.test(v.name));
-      if (voice) utterance.voice = voice;
+      // Voz masculina grave de mordomo, nunca feminina (Paulo, 28/12/2026).
+      const choice = pickButlerVoice(window.speechSynthesis.getVoices());
+      if (choice) {
+        const voice = window.speechSynthesis.getVoices().find((v) => v.name === choice.name);
+        if (voice) utterance.voice = voice;
+        utterance.lang = choice.lang;
+        utterance.pitch = choice.pitch;
+        utterance.rate = choice.rate;
+      } else {
+        utterance.lang = "pt-BR";
+        utterance.pitch = 0.5;
+        utterance.rate = 0.94;
+      }
       utterance.onstart = () => setSpeaking(true);
       utterance.onend = () => {
         setSpeaking(false);
@@ -172,7 +189,7 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
           {
             id: `voice-${Date.now()}`,
             role: "assistant",
-            content: `O microfone não foi liberado, ${treatmentRef.current}. Toque em Ligação e permita o microfone, ou converse pela caixinha de texto.`,
+            content: `Preciso do microfone liberado para conversarmos por voz, ${treatmentRef.current}. Toque no telefone e permita, ou use a caixinha de texto.`,
             attachmentName: null,
             createdAt: new Date().toISOString(),
           },
@@ -202,7 +219,14 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
     setGreeted(true);
     callRef.current = true;
     setCallActive(true);
-    speak(greetingPhrase(new Date().getHours(), treatmentRef.current), () => startListeningRef.current());
+    const todayKey = `magnata-alert-${new Date().toISOString().slice(0, 10)}`;
+    const extra =
+      alertRef.current && window.localStorage.getItem(todayKey) !== "1" ? ` ${alertRef.current}` : "";
+    if (extra) { window.localStorage.setItem(todayKey, "1"); alertSpokenRef.current = true; }
+    speak(
+      `${greetingPhrase(new Date().getHours(), treatmentRef.current)}${extra}`,
+      () => startListeningRef.current(),
+    );
   }, [speak]);
 
   useEffect(() => {
@@ -212,9 +236,9 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
   useEffect(() => {
     // Só tenta sozinho se o navegador já liberou áudio nesta sessão;
     // senão espera o primeiro toque (não queima a saudação em silêncio).
-    const timer = window.setTimeout(() => {
-      if (navigator.userActivation?.hasBeenActive) greetByVoice();
-    }, 600);
+    // Entra já falando: tenta de imediato; se o navegador bloquear o
+    // áudio, o primeiro toque no MAGNATA ativa a ligação.
+    const timer = window.setTimeout(() => greetByVoice(), 350);
     const onFirstTouch = (event: Event) => {
       const target = event.target as HTMLElement | null;
       if (target?.closest("textarea, input")) return; // caixinha de texto inibe a voz
@@ -228,6 +252,17 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
       document.removeEventListener("keydown", onFirstTouch);
     };
   }, [greetByVoice]);
+
+  // Alerta que chega depois da saudação também é falado (1x/dia).
+  useEffect(() => {
+    if (!alert || !greeted || alertSpokenRef.current || modeRef.current === "texto") return;
+    const todayKey = `magnata-alert-${new Date().toISOString().slice(0, 10)}`;
+    if (window.localStorage.getItem(todayKey) === "1") return;
+    alertSpokenRef.current = true;
+    window.localStorage.setItem(todayKey, "1");
+    const timer = window.setTimeout(() => speak(alert, () => startListeningRef.current()), 1200);
+    return () => window.clearTimeout(timer);
+  }, [alert, greeted, speak]);
 
   function stopSpeaking() {
     window.speechSynthesis?.cancel();
@@ -258,6 +293,7 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
           message,
           month,
           hour: new Date().getHours(),
+          screen: screen ?? "orçamento do mês",
           attachmentName: sentAttachment?.name,
           attachmentDataUrl: sentAttachment?.dataUrl,
         },
@@ -276,7 +312,7 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
         {
           id: `err-${Date.now()}`,
           role: "assistant",
-          content: "Não consegui falar com o servidor agora. Sua conversa anterior está guardada; tente de novo em instantes.",
+          content: `Não consegui responder agora, ${treatmentRef.current}. Nossa conversa está guardada; tente de novo em instantes.`,
           attachmentName: null,
           createdAt: new Date().toISOString(),
         },
@@ -354,75 +390,81 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
     mode === "texto"
       ? "Modo texto — voz inibida"
       : listening
-        ? "Em ligação — ouvindo você…"
+        ? "Ouvindo você…"
         : busy
-          ? "Em ligação — pensando…"
+          ? "Pensando…"
           : speaking
-            ? "Em ligação — falando…"
+            ? "Falando…"
             : callActive
               ? "Em ligação"
-              : "Toque para entrar em ligação por voz";
+              : "Toque no MAGNATA para conversar";
 
   return (
     <section className="magnata-slot" data-magnata-slot aria-label="MAGNATA">
-      <div className="grid w-full gap-3 text-left">
-        <div className="flex items-center gap-3">
+      <div className="grid w-full gap-3">
+        {/* Interface dele mesmo: holograma flutuando sozinho no espaço
+            preto, anéis girando, se mexendo enquanto fala (Paulo, 28/12).
+            Nada de print, nada de texto do lado. */}
+        <button
+          type="button"
+          className="magnata-stage"
+          aria-label={callActive ? "MAGNATA em ligação" : "Toque no MAGNATA para entrar em ligação por voz"}
+          onClick={() => {
+            if (!greetedRef.current) greetByVoice();
+            else if (!callActive && modeRef.current === "voz") startCall();
+          }}
+        >
+          <span className="magnata-ring magnata-ring-outer" aria-hidden="true" />
+          <span className="magnata-ring magnata-ring-inner" aria-hidden="true" />
           <img
             src="/magnata-rosto.png"
-            alt="Rosto holográfico do MAGNATA"
-            className={`magnata-face ${busy || speaking || listening ? "magnata-face-active" : ""}`}
-            width={72}
-            height={54}
+            alt="MAGNATA, holograma flutuando"
+            width={640}
+            height={640}
+            className={`magnata-face ${speaking ? "magnata-face-speaking" : ""} ${listening ? "magnata-face-listening" : ""} ${busy ? "magnata-face-thinking" : ""}`}
           />
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold tracking-[0.28em] text-accent">MAGNATA</p>
-            <p className="text-sm text-ink">
-              {greeting} Entradas {formatBRL(incomeCents)} · Saídas {formatBRL(expenseCents)} · Sobra{" "}
-              {formatBRL(balanceCents)}
-            </p>
-            <p className="text-xs text-muted" aria-live="polite">
-              {state}
-              {!greeted && voiceOn && mode === "voz" ? " · Toque na tela e já entra em ligação" : ""}
-            </p>
-          </div>
-          <div className="flex shrink-0 flex-col gap-1">
-            <div className="flex gap-1" role="group" aria-label="Como o MAGNATA lhe trata">
-              {(["senhor", "madame"] as const).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  aria-pressed={treatment === option}
-                  onClick={() => void chooseTreatment(option)}
-                  className={`rounded-control px-2 text-xs font-semibold ${
-                    treatment === option ? "bg-accent text-white" : "bg-sheet text-muted"
-                  }`}
-                >
-                  {option === "senhor" ? "Senhor" : "Madame"}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              aria-label={voiceOn ? "Desligar voz do MAGNATA" : "Ligar voz do MAGNATA"}
-              onClick={() => {
-                if (voiceOn) stopSpeaking();
-                window.localStorage.setItem("magnata-voice", voiceOn ? "off" : "on");
-                setVoiceOn((v) => !v);
-              }}
-              className="inline-flex items-center justify-center gap-1 rounded-control bg-sheet px-2 text-xs text-muted"
-            >
-              {voiceOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />} Voz
-            </button>
-          </div>
-        </div>
+          <span className="magnata-name">MAGNATA</span>
+          <span className="magnata-state" aria-live="polite">
+            {state}
+          </span>
+        </button>
 
-        {loadError ? <p className="text-sm text-expense">{loadError}</p> : null}
+        {alert ? <p className="text-center text-sm text-accent">{alert}</p> : null}
+
+        <div className="flex items-center justify-center gap-2">
+          <div className="flex gap-1" role="group" aria-label="Como o MAGNATA lhe trata">
+            {(["senhor", "madame"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={treatment === option}
+                onClick={() => void chooseTreatment(option)}
+                className={`rounded-control px-3 text-xs font-semibold ${
+                  treatment === option ? "bg-accent text-white" : "bg-sheet text-muted"
+                }`}
+              >
+                {option === "senhor" ? "Senhor" : "Madame"}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            aria-label={voiceOn ? "Desligar voz do MAGNATA" : "Ligar voz do MAGNATA"}
+            onClick={() => {
+              if (voiceOn) stopSpeaking();
+              window.localStorage.setItem("magnata-voice", voiceOn ? "off" : "on");
+              setVoiceOn((v) => !v);
+            }}
+            className="inline-flex items-center justify-center gap-1 rounded-control bg-sheet px-3 text-xs text-muted"
+          >
+            {voiceOn ? <Volume2 className="size-4" /> : <VolumeX className="size-4" />} Voz
+          </button>
+        </div>
 
         <div ref={scrollRef} className="magnata-chat" aria-label="Conversa com o MAGNATA">
           {messages.length === 0 ? (
-            <p className="text-sm text-muted">
-              {greeting} Pergunte “quanto sobra?”, peça “lança um gasto de 50 no mercado” ou anexe um print de
-              comprovante. Nossa conversa fica guardada na sua conta.
+            <p className="text-center text-sm text-muted">
+              Fale comigo por voz, ou pela caixinha abaixo.
             </p>
           ) : (
             messages.map((message) => (
@@ -512,7 +554,7 @@ export function MagnataPanel({ month, incomeCents, expenseCents, balanceCents, o
               }
             }}
             rows={1}
-            placeholder={mode === "texto" ? "Texto (voz inibida) — toque no telefone para voltar à voz" : `Ou fale por texto, ${treatment}…`}
+            placeholder={mode === "texto" ? "Escreva aqui…" : `Ou fale por texto, ${treatment}`}
             className="min-h-11 min-w-0 flex-1 resize-none rounded-control border border-line-strong bg-sheet px-3 py-2 text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
           />
           {speaking ? (

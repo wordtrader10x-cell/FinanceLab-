@@ -163,23 +163,82 @@
       #000;
     padding: 1rem;
   }
-  .magnata-face {
-    width: 4.5rem;
-    height: 3.375rem;
-    object-fit: cover;
-    border-radius: 0.75rem;
-    border: 1px solid rgb(56 189 248 / 45%);
-    box-shadow: 0 0 18px rgb(56 189 248 / 25%);
+  /* MAGNATA flutuando sozinho: holograma grande centralizado, anéis
+     girando, flutuação e pulso de fala/escuta (Paulo, 28/12/2026). */
+  .magnata-stage {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 0.35rem;
+    width: 100%;
+    min-height: 19rem;
+    padding: 1rem 0.5rem 0.75rem;
+    background: radial-gradient(circle at 50% 42%, rgb(14 116 233 / 16%), transparent 62%);
+    border: 0;
+    color: inherit;
   }
-  .magnata-face-active { animation: magnata-pulse 1.2s ease-in-out infinite; }
-  @keyframes magnata-pulse {
-    0%, 100% { box-shadow: 0 0 10px rgb(56 189 248 / 20%); }
-    50% { box-shadow: 0 0 28px rgb(56 189 248 / 55%); }
+  .magnata-face {
+    width: min(15.5rem, 72vw);
+    height: auto;
+    aspect-ratio: 1;
+    object-fit: contain;
+    border: 0;
+    border-radius: 999px;
+    filter: drop-shadow(0 0 26px rgb(56 189 248 / 45%));
+    animation: magnata-float 4.5s ease-in-out infinite;
+    pointer-events: none;
+  }
+  .magnata-face-speaking { animation: magnata-float 4.5s ease-in-out infinite, magnata-talk 0.55s ease-in-out infinite; }
+  .magnata-face-listening { filter: drop-shadow(0 0 38px rgb(56 189 248 / 75%)); }
+  .magnata-face-thinking { animation: magnata-float 2.2s ease-in-out infinite; }
+  @keyframes magnata-float {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(-0.55rem) scale(1.015); }
+  }
+  @keyframes magnata-talk {
+    0%, 100% { transform: translateY(-0.2rem) scale(1.01); }
+    50% { transform: translateY(-0.45rem) scale(1.035); }
+  }
+  .magnata-ring {
+    position: absolute;
+    top: 46%;
+    left: 50%;
+    border-radius: 999px;
+    pointer-events: none;
+  }
+  .magnata-ring-outer {
+    width: min(18.5rem, 86vw);
+    aspect-ratio: 1;
+    translate: -50% -50%;
+    border: 1px dashed rgb(56 189 248 / 40%);
+    animation: magnata-spin 26s linear infinite;
+  }
+  .magnata-ring-inner {
+    width: min(16.75rem, 78vw);
+    aspect-ratio: 1;
+    translate: -50% -50%;
+    border: 1px solid rgb(56 189 248 / 18%);
+    border-top-color: rgb(56 189 248 / 70%);
+    animation: magnata-spin-rev 14s linear infinite;
+  }
+  @keyframes magnata-spin { to { rotate: 360deg; } }
+  @keyframes magnata-spin-rev { to { rotate: -360deg; } }
+  .magnata-name {
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.42em;
+    text-indent: 0.42em;
+    color: var(--color-accent);
+  }
+  .magnata-state { font-size: 0.82rem; color: var(--color-muted); }
+  @media (prefers-reduced-motion: reduce) {
+    .magnata-face, .magnata-ring { animation: none; }
   }
   .magnata-chat {
     display: grid;
     gap: 0.5rem;
-    max-height: 16rem;
+    max-height: 11rem;
     overflow-y: auto;
     padding-right: 0.25rem;
   }

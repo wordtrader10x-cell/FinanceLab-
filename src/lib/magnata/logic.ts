@@ -123,3 +123,188 @@ export function financeAnswer(text: string, summary: FinanceSummary, treatment: 
 export function isGreeting(text: string): boolean {
   return /^(oi|ola|bom dia|boa tarde|boa noite|e ai|magnata)\b/.test(normalize(text).trim());
 }
+
+/**
+ * Conversa local do MAGNATA quando não há cérebro externo ligado.
+ * Natural e útil, sem mencionar chave/servidor/dono para o cliente
+ * (reprovação de Paulo, 28/12/2026). Número só vem do FinanceLab.
+ */
+export function localButlerReply(
+  text: string,
+  summary: FinanceSummary,
+  treatment: Treatment,
+  hour: number,
+): string {
+  const t = normalize(text);
+  const pronome = treatment === "madame" ? "a senhora" : "o senhor";
+  if (/(quem e voce|seu nome|voce e o magnata)/.test(t)) {
+    return `Sou o MAGNATA, ${treatment}, o mordomo do seu FinanceLab. Cuido das entradas, saídas, sobra e meta, e lanço o que ${pronome} mandar — sempre confirmando antes de gravar.`;
+  }
+  if (/(o que voce faz|como voce ajuda|ajuda|o que posso (pedir|falar))/.test(t)) {
+    return `Posso dizer quanto entrou, saiu e sobra neste mês, como está a meta, e lançar entrada ou gasto por voz — por exemplo: "lança um gasto de 50 no mercado". Também guardo nossa conversa para ${pronome} não perder nada.`;
+  }
+  if (/(obrigad|valeu|muito bem|parabens)/.test(t)) {
+    return `Às ordens, ${treatment}. Estou aqui para cuidar do seu dinheiro.`;
+  }
+  if (/(tchau|ate logo|ate mais|vou sair)/.test(t)) {
+    return `Até logo, ${treatment}. Nossa conversa e seus lançamentos ficam guardados aqui.`;
+  }
+  if (/(que horas|hora certa|que dia|data de hoje)/.test(t)) {
+    return `${greetingForHour(hour, treatment)} São ${hour} horas por aqui. Quer que eu diga como está o dinheiro do mês?`;
+  }
+  if (/(economizar|guardar dinheiro|poupar|dica)/.test(t)) {
+    return summary.transactionCount === 0
+      ? `Primeiro passo, ${treatment}: lançar o que entra e o que sai. Com tudo registrado, eu mostro a sobra de verdade e ${pronome} define uma meta que caiba na realidade.`
+      : `Olhando seu mês, ${treatment}: entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. Guardar um pedaço dessa sobra toda semana já vira reserva sem apertar.`;
+  }
+  if (/(conectar.*banco|open finance|meu banco)/.test(t)) {
+    return `Logo abaixo de mim há o cartão "Conectar banco (Open Finance)", ${treatment}. A senha do banco nunca passa por aqui: a autorização é feita no banco, e ${pronome} pode revogar quando quiser.`;
+  }
+  if (/(foto|print|comprovante|boleto|imagem)/.test(t)) {
+    return `Pode anexar a foto ou o print pelo clipe aqui embaixo, ${treatment}. Se eu não conseguir ler o valor, ${pronome} me diz o valor e a descrição que eu proponho o lançamento para confirmar.`;
+  }
+  if (/(fala|fale|conta|conte).*(piada|algo|alguma coisa)/.test(t)) {
+    return `Com prazer, ${treatment}: dinheiro sem controle é visita que chega sem avisar e fica para o jantar. Comigo por aqui, ele pelo menos avisa quanto sobra.`;
+  }
+  return `Entendi, ${treatment}. Nisso eu ainda estou aprendendo, mas do seu dinheiro eu já cuido agora: pergunte quanto entrou, saiu ou sobra, como está a meta, ou peça para lançar um gasto ou uma entrada.`;
+}
+
+export type ButlerVoiceChoice = { name: string; lang: string; pitch: number; rate: number };
+
+const FEMALE_VOICE =
+  /female|femin|maria|francisca|luciana|fernanda|camila|vitoria|leticia|joana|ines|zira|samantha|karen|moira|fiona|serena|allison|ava|susan|catherine|hazel|libby|sonia|natasha|clara|alice|helena|beatriz/i;
+const MALE_VOICE =
+  /male|mascul|ryan|george|daniel|ricardo|felipe|antonio|joao|paulo|carlos|bruno|diego|thiago|rafael|david|james|brian|arthur|oliver|thomas|christopher|eric|guy|christophe/i;
+
+/**
+ * Voz do MAGNATA: masculina grave de mordomo, NUNCA feminina
+ * (reprovação de Paulo, 28/12/2026 — saiu voz de mulher no A06).
+ * Referência aprovada: en-GB-RyanNeural, tom grave e calmo.
+ * Ordem: masculina pt > masculina en-GB (Ryan) > masculina en >
+ * masculina qualquer > voz sem gênero no nome (tom bem grave).
+ * Voz feminina identificada pelo nome é excluída sempre.
+ */
+export function pickButlerVoice(
+  voices: Array<{ name: string; lang: string }>,
+): ButlerVoiceChoice | null {
+  const candidates = voices.filter((v) => !FEMALE_VOICE.test(v.name));
+  if (candidates.length === 0) return null;
+  const score = (v: { name: string; lang: string }) => {
+    const lang = v.lang.toLowerCase();
+    const male = MALE_VOICE.test(v.name);
+    if (male && lang.startsWith("pt")) return 100;
+    if (male && lang.startsWith("en-gb")) return 90;
+    if (male && lang.startsWith("en")) return 80;
+    if (male) return 70;
+    if (lang.startsWith("pt")) return 40;
+    if (lang.startsWith("en")) return 20;
+    return 10;
+  };
+  const best = [...candidates].sort((a, b) => score(b) - score(a))[0];
+  const namedMale = MALE_VOICE.test(best.name);
+  return {
+    name: best.name,
+    lang: best.lang,
+    // Sem gênero no nome (ex.: voz padrão do Android, que soa feminina):
+    // tom bem mais grave para soar mordomo, nunca mulher.
+    pitch: namedMale ? 0.72 : 0.5,
+    rate: 0.94,
+  };
+}
+
+export type ScreenContext = {
+  screen: string;
+  month: string;
+  incomeCents: number;
+  expenseCents: number;
+  balanceCents: number;
+  goalCents: number;
+  transactionCount: number;
+};
+
+export type LojaContext = {
+  productCount: number;
+  lowStock: string[];
+  stale: string[];
+  openFiadoCents: number;
+  overdueFiado: string[];
+  soldTodayCents: number;
+  profitTodayCents: number;
+  salesToday: number;
+};
+
+/** MAGNATA enxergando a tela: responde sobre o que está visível, sem print. */
+export function screenAnswer(
+  text: string,
+  screen: ScreenContext,
+  treatment: Treatment,
+): string | null {
+  const t = normalize(text);
+  if (
+    !/(esta vendo|ta vendo|consegue ver|o que (tem|esta|ta) (na|nessa) tela|essa tela|minha tela|o que voce ve)/.test(t)
+  )
+    return null;
+  const pronome = treatment === "madame" ? "a senhora" : "o senhor";
+  if (screen.transactionCount === 0) {
+    return `Estou vendo, ${treatment}: ${pronome} está na tela ${screen.screen} de ${screen.month}, tudo zerado por enquanto — entradas ${formatBRL(0)}, saídas ${formatBRL(0)} e saldo ${formatBRL(0)}. Abaixo de mim ficam a conexão do banco, a loja e a caderneta de fiado.`;
+  }
+  return `Estou vendo, ${treatment}: ${pronome} está na tela ${screen.screen} de ${screen.month}. Entradas ${formatBRL(screen.incomeCents)}, saídas ${formatBRL(screen.expenseCents)}, sobra ${formatBRL(screen.balanceCents)}${screen.goalCents > 0 ? ` e meta de ${formatBRL(screen.goalCents)}` : ", sem meta definida"}. São ${screen.transactionCount} lançamento(s) neste mês.`;
+}
+
+/** Respostas de loja/fiado com números reais do FinanceLab. */
+export function lojaAnswer(
+  text: string,
+  loja: LojaContext,
+  treatment: Treatment,
+): string | null {
+  const t = normalize(text);
+  if (/(fiado|quem (me )?deve|a receber|caderneta|emprest)/.test(t)) {
+    if (loja.openFiadoCents === 0)
+      return `Ninguém está devendo, ${treatment}. A caderneta está limpa.`;
+    const overdue = loja.overdueFiado.length
+      ? ` Vencido: ${loja.overdueFiado.join("; ")}. Na caderneta abaixo há o botão de cobrar no WhatsApp, com educação.`
+      : "";
+    return `Tem ${formatBRL(loja.openFiadoCents)} a receber na caderneta, ${treatment}.${overdue}`;
+  }
+  if (/(estoque|produto.*(acabando|parado)|repor|reposicao)/.test(t)) {
+    if (loja.productCount === 0)
+      return `Ainda não há produto cadastrado, ${treatment}. Toque em "Ler QR / código de barras" na loja abaixo e aponte a câmera.`;
+    const parts: string[] = [];
+    if (loja.lowStock.length) parts.push(`acabando: ${loja.lowStock.join(", ")}`);
+    if (loja.stale.length) parts.push(`parado: ${loja.stale.join(", ")}`);
+    return parts.length
+      ? `Olhando seu estoque, ${treatment}: ${parts.join("; ")}.`
+      : `Estoque em ordem, ${treatment}: ${loja.productCount} produto(s), nada acabando nem parado.`;
+  }
+  if (/(relatorio|vendeu hoje|vendas de hoje|lucro de hoje|como foi (o dia|hoje))/.test(t)) {
+    return loja.salesToday === 0
+      ? `Nenhuma venda registrada hoje ainda, ${treatment}.`
+      : `Hoje, ${treatment}: ${loja.salesToday} venda(s), ${formatBRL(loja.soldTodayCents)} vendido e ${formatBRL(loja.profitTodayCents)} de lucro.`;
+  }
+  if (/(cadastrar produto|ler (qr|codigo)|codigo de barras)/.test(t)) {
+    return `Na loja logo abaixo, ${treatment}: toque em "Ler QR / código de barras", aponte para o produto e confirme nome, custo, preço e estoque. Eu calculo a margem e aviso se estiver no prejuízo.`;
+  }
+  return null;
+}
+
+/**
+ * Aviso proativo ao abrir (modelando a interação que Paulo aprovou):
+ * o MAGNATA avisa antes de perguntarem, só com dado real que ele tem.
+ */
+export function proactiveAlert(
+  summary: FinanceSummary,
+  loja: LojaContext,
+  treatment: Treatment,
+): string | null {
+  if (loja.overdueFiado.length > 0)
+    return `Um aviso, ${treatment}: ${loja.overdueFiado[0]}. Quer que eu mostre a caderneta para cobrar com educação?`;
+  if (loja.lowStock.length > 0)
+    return `Um aviso, ${treatment}: ${loja.lowStock[0]} está acabando no estoque.`;
+  if (summary.incomeCents > 0 && summary.expenseCents > summary.incomeCents)
+    return `Um aviso, ${treatment}: neste mês as saídas de ${formatBRL(summary.expenseCents)} passaram as entradas de ${formatBRL(summary.incomeCents)}. Vale olhar onde está vazando.`;
+  if (summary.goalCents > 0 && summary.balanceCents >= summary.goalCents)
+    return `Boa notícia, ${treatment}: a sobra de ${formatBRL(summary.balanceCents)} já cobre a meta de ${formatBRL(summary.goalCents)}.`;
+  if (loja.stale.length > 0)
+    return `Um aviso, ${treatment}: ${loja.stale[0]} está parado no estoque. Uma promoção pode girar esse dinheiro.`;
+  return null;
+}

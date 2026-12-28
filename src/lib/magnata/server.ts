@@ -7,12 +7,22 @@ import {
   financeAnswer,
   greetingForHour,
   isGreeting,
+  localButlerReply,
+  lojaAnswer,
+  normalize,
   parseLaunchIntent,
+  proactiveAlert,
+  screenAnswer,
   treatmentRequest,
   type FinanceSummary,
   type LaunchProposal,
+  type LojaContext,
+  type ScreenContext,
   type Treatment,
 } from "@/lib/magnata/logic";
+import { dayReport, readProducts, readReceivables, upsertProduct } from "@/lib/loja/server";
+import { lojaAlerts, marginWarning, openReceivablesTotal, parseProductCommand } from "@/lib/loja/logic";
+import { todayISO } from "@/lib/budget/model";
 
 /**
  * MAGNATA dentro do FinanceLab (teste pedido por Paulo, 28/12/2026).
@@ -24,7 +34,8 @@ import {
  * - Cérebro de conversa geral: chave SÓ no servidor, variável
  *   `MAGNATA_API_KEY` (Groq) na Vercel — cliente nunca cola chave e a chave
  *   nunca vai no chat/código. Sem a variável, o app não quebra: responde o
- *   financeiro de verdade e diz honestamente que o cérebro não foi ligado.
+ *   financeiro de verdade e conversa local natural, sem mensagem técnica
+ *   de chave/servidor para o cliente (reprovação de Paulo, 28/12/2026).
  *   Opcionais: `MAGNATA_MODEL` (texto) e `MAGNATA_VISION_MODEL` (foto/print).
  */
 
@@ -42,6 +53,8 @@ const chatSchema = z.object({
   month: monthSchema,
   hour: z.number().int().min(0).max(23),
   attachmentName: z.string().max(200).optional(),
+  // O que está visível na tela do usuário: o MAGNATA enxerga sem print.
+  screen: z.string().max(80).optional(),
   // Foto/print em data URL, já reduzida no aparelho. Não é guardada no banco.
   attachmentDataUrl: z
     .string()
@@ -130,16 +143,48 @@ async function financeSummary(userId: string, month: string): Promise<FinanceSum
   };
 }
 
+async function lojaContext(userId: string): Promise<LojaContext> {
+  try {
+    const today = todayISO();
+    const [products, receivables, report] = await Promise.all([
+      readProducts(userId),
+      readReceivables(userId),
+      dayReport(userId, today),
+    ]);
+    const alerts = lojaAlerts(products, receivables, today);
+    return {
+      productCount: products.length,
+      lowStock: alerts.filter((a) => a.kind === "estoque").map((a) => a.text.replace(/\.$/, "")),
+      stale: alerts.filter((a) => a.kind === "parado").map((a) => a.text.replace(/\.$/, "")),
+      openFiadoCents: openReceivablesTotal(receivables),
+      overdueFiado: alerts.filter((a) => a.kind === "fiado").map((a) => a.text.replace(/\.$/, "")),
+      soldTodayCents: report.soldCents,
+      profitTodayCents: report.profitCents,
+      salesToday: report.salesCount,
+    };
+  } catch {
+    return { productCount: 0, lowStock: [], stale: [], openFiadoCents: 0, overdueFiado: [], soldTodayCents: 0, profitTodayCents: 0, salesToday: 0 };
+  }
+}
+
 export const loadMagnata = createServerFn({ method: "GET" })
   .validator((input: unknown) => z.object({ month: monthSchema }).parse(input))
   .middleware([authMiddleware])
   .handler(async ({ context, data }) => {
-    const [history, treatment, summary] = await Promise.all([
+    const [history, treatment, summary, loja] = await Promise.all([
       readHistory(context.userId),
       readTreatment(context.userId),
       financeSummary(context.userId, data.month),
+      lojaContext(context.userId),
     ]);
-    return { history, treatment, summary, brainConfigured: Boolean(process.env.MAGNATA_API_KEY?.trim()) };
+    return {
+      history,
+      treatment,
+      summary,
+      loja,
+      alert: proactiveAlert(summary, loja, treatment),
+      brainConfigured: Boolean(process.env.MAGNATA_API_KEY?.trim()),
+    };
   });
 
 export const setMagnataTreatment = createServerFn({ method: "POST" })
@@ -170,10 +215,12 @@ async function askBrain(params: {
   summary: FinanceSummary;
   treatment: Treatment;
   attachmentDataUrl?: string;
+  screen?: ScreenContext;
+  loja?: LojaContext;
 }): Promise<string | null> {
   const apiKey = process.env.MAGNATA_API_KEY?.trim();
   if (!apiKey) return null;
-  const { history, message, summary, treatment, attachmentDataUrl } = params;
+  const { history, message, summary, treatment, attachmentDataUrl, screen, loja } = params;
   const model = attachmentDataUrl
     ? process.env.MAGNATA_VISION_MODEL?.trim() || "meta-llama/llama-4-scout-17b-16e-instruct"
     : process.env.MAGNATA_MODEL?.trim() || "llama-3.3-70b-versatile";
@@ -185,6 +232,9 @@ async function askBrain(params: {
     "Você NÃO grava lançamento: se pedirem para lançar, diga o valor e peça confirmação na tela.",
     "Se a foto for comprovante/boleto, leia valor e descrição e proponha o lançamento pedindo confirmação; se não der para ler, diga que não conseguiu ler.",
     "Não prometa ganho, não dê conselho de investimento como certeza, não peça senha nem chave.",
+    screen ? `Tela visível do usuário: ${screen.screen}, mês ${screen.month}. Você enxerga essa tela; responda sobre ela sem pedir print.` : "",
+    loja ? `Loja/fiado reais: ${loja.productCount} produto(s), ${formatBRL(loja.openFiadoCents)} a receber, vendas de hoje ${formatBRL(loja.soldTodayCents)}.` : "",
+    "Nunca mencione chave, servidor, modelo ou configuração interna para o cliente.",
   ].join("\n");
 
   const userContent = attachmentDataUrl
@@ -237,6 +287,16 @@ export const magnataChat = createServerFn({ method: "POST" })
     const userId = context.userId;
     let treatment = await readTreatment(userId);
     const summary = await financeSummary(userId, data.month);
+    const loja = await lojaContext(userId);
+    const screen: ScreenContext = {
+      screen: data.screen?.trim() || "orçamento do mês",
+      month: data.month,
+      incomeCents: summary.incomeCents,
+      expenseCents: summary.expenseCents,
+      balanceCents: summary.balanceCents,
+      goalCents: summary.goalCents,
+      transactionCount: summary.transactionCount,
+    };
     const brainConfigured = Boolean(process.env.MAGNATA_API_KEY?.trim());
     const historyBefore = await readHistory(userId, 30);
 
@@ -267,6 +327,19 @@ export const magnataChat = createServerFn({ method: "POST" })
       }
     }
 
+    if (!reply) {
+      const productCmd = parseProductCommand(data.message);
+      if (productCmd) {
+        await upsertProduct(userId, productCmd);
+        const warning = marginWarning(productCmd.costCents, productCmd.priceCents);
+        reply = `Produto cadastrado, ${treatment}: ${productCmd.name}, custo ${formatBRL(productCmd.costCents)}, preço ${formatBRL(productCmd.priceCents)}, estoque ${productCmd.stock}.${warning ? ` ${warning}` : " Margem saudável."}`;
+      }
+    }
+    if (!reply) reply = screenAnswer(data.message, screen, treatment);
+    if (!reply) reply = lojaAnswer(data.message, loja, treatment);
+    if (!reply && /(aviso|novidade|algo (errado|importante)|me avisa)/.test(normalize(data.message))) {
+      reply = proactiveAlert(summary, loja, treatment) ?? `Nada urgente por aqui, ${treatment}. Dinheiro, estoque e caderneta sem alerta agora.`;
+    }
     if (!reply) reply = financeAnswer(data.message, summary, treatment);
 
     if (!reply && isGreeting(data.message) && !data.attachmentDataUrl) {
@@ -283,15 +356,17 @@ export const magnataChat = createServerFn({ method: "POST" })
         summary,
         treatment,
         attachmentDataUrl: data.attachmentDataUrl,
+        screen,
+        loja,
       });
     }
 
     if (!reply) {
+      // Sem cérebro externo (ou ele falhou): conversa local natural e útil.
+      // Nenhuma mensagem técnica de chave/servidor chega ao cliente.
       reply = data.attachmentDataUrl
-        ? `Recebi a imagem, ${treatment}, mas meu cérebro de visão ainda não foi ligado no servidor, então não vou fingir que li. Me diga o valor e a descrição que eu proponho o lançamento para ${treatment === "madame" ? "a senhora" : "o senhor"} confirmar.`
-        : brainConfigured
-          ? `Não consegui responder agora, ${treatment} — o cérebro não retornou. O financeiro continua comigo: pergunte quanto entrou, saiu ou sobra.`
-          : `Meu cérebro de conversa geral ainda não foi ligado no servidor, ${treatment} — falta a chave que só o dono configura lá, nunca aqui no app. Mas o dinheiro eu já conheço: pergunte quanto entrou, saiu ou sobra, ou peça para lançar um gasto.`;
+        ? `Recebi a imagem, ${treatment}. Me diga o valor e a descrição que eu proponho o lançamento para ${treatment === "madame" ? "a senhora" : "o senhor"} confirmar.`
+        : localButlerReply(data.message, summary, treatment, data.hour);
     }
 
     const assistantMessage = await appendMessage(userId, "assistant", reply);
