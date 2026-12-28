@@ -4,8 +4,10 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { getSql } from "@/lib/db";
 import { formatBRL } from "@/lib/budget/model";
 import {
+  capabilitiesAnswer,
   financeAnswer,
   greetingForHour,
+  isCapabilityQuestion,
   isGreeting,
   localButlerReply,
   lojaAnswer,
@@ -225,8 +227,8 @@ async function askBrain(params: {
   if (!apiKey) return null;
   const { history, message, summary, treatment, attachmentDataUrl, screen, loja } = params;
   const model = attachmentDataUrl
-    ? process.env.MAGNATA_VISION_MODEL?.trim() || "meta-llama/llama-4-scout-17b-16e-instruct"
-    : process.env.MAGNATA_MODEL?.trim() || "llama-3.3-70b-versatile";
+    ? process.env.MAGNATA_VISION_MODEL?.trim() || "qwen/qwen3.8-27b"
+    : process.env.MAGNATA_MODEL?.trim() || "openai/gpt-oss-120b";
 
   const system = [
     "Você é o MAGNATA, assistente do FinanceLab, mordomo calmo e direto. Responda em português brasileiro, curto (1 a 3 frases), chamando o usuário de " + treatment + ".",
@@ -236,6 +238,8 @@ async function askBrain(params: {
     "Se houver imagem, DESCREVA primeiro o que você vê nela (objetos, texto, valores), de verdade, sem fingir. Se for comprovante/boleto, leia valor e descrição e proponha o lançamento pedindo confirmação; se não der para ler, diga que não conseguiu ler.",
     "Memória persistente: o histórico abaixo é a conversa real com este cliente. Retome de onde pararam, lembre os últimos passos e não peça para repetir o que já foi dito.",
     "Responda qualquer dúvida do cliente, não só finanças, como assistente pessoal financeiro.",
+    "Responda a pergunta que foi feita. Não despeje os números do mês se o cliente não perguntou por eles; use os números só quando forem o assunto.",
+    "Capacidades reais de hoje (não invente função): conversa por voz em ligação; entradas, saídas, sobra e meta com números reais; lançar entrada/gasto por voz ou texto com confirmação; ler e descrever imagem/comprovante anexado; loja com QR Code/código de barras, estoque, venda com baixa e QR Pix na chave do usuário; caderneta de fiado com cobrança educada no WhatsApp e Pix direto na chave do usuário, sem segurar dinheiro; memória da conversa retomando de onde pararam. Open Finance está chegando e ainda não está ligado nesta conta: nunca finja conexão bancária. Voar por cima de outros apps é só no aplicativo instalado com permissões aceitas; na web, você fica dentro do FinanceLab.",
     "Não prometa ganho, não dê conselho de investimento como certeza, não peça senha nem chave.",
     screen ? `Tela visível do usuário: ${screen.screen}, mês ${screen.month}. Você enxerga essa tela; responda sobre ela sem pedir print.` : "",
     loja ? `Loja/fiado reais: ${loja.productCount} produto(s), ${formatBRL(loja.openFiadoCents)} a receber, vendas de hoje ${formatBRL(loja.soldTodayCents)}.` : "",
@@ -322,6 +326,25 @@ export const magnataChat = createServerFn({ method: "POST" })
       reply = `Perfeitamente, ${treatment}. Passo a lhe tratar assim.`;
     }
 
+    // Imagem anexada vai PRIMEIRO ao modelo de visão e é descrita
+    // (Paulo, 28/12 15:17: print da própria tela não foi descrito —
+    // modelo antigo desligado + roteamento local roubando). Falha
+    // vira mensagem honesta curta, nunca outra resposta.
+    if (!reply && data.attachmentDataUrl) {
+      reply = await askBrain({
+        history: historyBefore,
+        message: data.message || "Descreva o que você vê nesta imagem, por favor.",
+        summary,
+        treatment,
+        attachmentDataUrl: data.attachmentDataUrl,
+        screen,
+        loja,
+      });
+      if (!reply) {
+        reply = `Não consegui ler essa imagem agora, ${treatment} — não vou fingir que li. Tente de novo em instantes, ou me diga o que é.`;
+      }
+    }
+
     if (!reply) {
       proposal = parseLaunchIntent(data.message);
       if (proposal) {
@@ -340,6 +363,20 @@ export const magnataChat = createServerFn({ method: "POST" })
         reply = `Produto cadastrado, ${treatment}: ${productCmd.name}, custo ${formatBRL(productCmd.costCents)}, preço ${formatBRL(productCmd.priceCents)}, estoque ${productCmd.stock}.${warning ? ` ${warning}` : " Margem saudável."}`;
       }
     }
+    // Capacidades/conversa geral vão ao cérebro com contexto — nunca
+    // roubadas pelo resumo financeiro local (Paulo, 28/12/2026 15:13:
+    // "faz um resumo do que vc pode fazer" respondeu só os números).
+    if (!reply && isCapabilityQuestion(data.message) && !data.attachmentDataUrl) {
+      reply =
+        (await askBrain({
+          history: historyBefore,
+          message: data.message,
+          summary,
+          treatment,
+          screen,
+          loja,
+        })) ?? capabilitiesAnswer(treatment);
+    }
     if (!reply) reply = screenAnswer(data.message, screen, treatment);
     if (!reply) reply = lojaAnswer(data.message, loja, treatment);
     if (!reply && /(aviso|novidade|algo (errado|importante)|me avisa)/.test(normalize(data.message))) {
@@ -352,21 +389,6 @@ export const magnataChat = createServerFn({ method: "POST" })
         summary.transactionCount === 0
           ? `${greetingForHour(data.hour, treatment)} Estou no FinanceLab, com tudo zerado por enquanto. Pergunte quanto entrou, saiu ou sobra, ou peça para lançar um gasto.`
           : `${greetingForHour(data.hour, treatment)} Neste mês entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. Como posso ajudar?`;
-    }
-
-    if (!reply && data.attachmentDataUrl) {
-      reply = await askBrain({
-        history: historyBefore,
-        message: data.message || "Descreva o que você vê nesta imagem, por favor.",
-        summary,
-        treatment,
-        attachmentDataUrl: data.attachmentDataUrl,
-        screen,
-        loja,
-      });
-      if (!reply) {
-        reply = `Ainda não consigo ler imagem nesta conta, ${treatment} — não vou fingir que li. Me diga por voz ou texto o que é, com valor e descrição, que eu proponho o lançamento para confirmar.`;
-      }
     }
 
     if (!reply) reply = memoryAnswer(data.message, historyBefore, treatment);

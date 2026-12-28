@@ -4,7 +4,10 @@ import { Button } from "@/components/ui/button";
 import { formatBRL, todayISO, type Transaction } from "@/lib/budget/model";
 import {
   greetingAudioPath,
+  MAGNATA_VOICE_RATE,
+  nextListeningAction,
   type LaunchProposal,
+  type ListeningState,
   type Treatment,
 } from "@/lib/magnata/logic";
 import {
@@ -76,6 +79,8 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recognitionRef = useRef<any>(null);
+  const silentCyclesRef = useRef(0);
+  const watchdogRef = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     let active = true;
@@ -116,6 +121,10 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
   const playAudio = useCallback((src: string, after?: () => void) => {
     const seq = ++speakSeqRef.current;
     const audio = new Audio(src);
+    // Resposta dinâmica a 1,2x, timbre preservado (Paulo, 28/12 15:23).
+    // A saudação pré-gravada já nasce a 1,2x e toca em velocidade normal.
+    audio.playbackRate = MAGNATA_VOICE_RATE;
+    (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
     audioRef.current = audio;
     let done = false;
     const finish = () => {
@@ -186,43 +195,66 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
     recognition.lang = "pt-BR";
     recognition.interimResults = true;
     recognition.continuous = false;
-    recognition.onstart = () => setListening(true);
-    recognition.onend = () => {
-      setListening(false);
-      // Ligação continua: volta a ouvir sozinho depois de cada frase.
-      if (callRef.current && modeRef.current === "voz" && !busyRef.current) {
-        window.setTimeout(() => startListeningRef.current(), 350);
-      }
-    };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    recognition.onresult = (event: any) => {
-      const result = event.results?.[event.results.length - 1];
-      const transcript = result?.[0]?.transcript ?? "";
-      if (transcript) setHeard(transcript);
-      if (result?.isFinal && transcript.trim()) {
+    // Escuta real (Paulo, 28/12 15:14): parcial sem "final" também
+    // responde; silêncio repetido pede toque, nunca "ouvindo" parado.
+    const session: ListeningState = { heard: "", sent: false, silentCycles: silentCyclesRef.current };
+    const apply = (event: Parameters<typeof nextListeningAction>[1]) => {
+      const { state, action } = nextListeningAction(session, event);
+      Object.assign(session, state);
+      silentCyclesRef.current = state.silentCycles;
+      if (action.type === "send") {
         setListening(false);
-        void sendRef.current(transcript.trim());
-      }
-    };
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    recognition.onerror = (event: any) => {
-      setListening(false);
-      if (event?.error === "not-allowed" || event?.error === "service-not-allowed") {
+        setHeard("");
+        void sendRef.current(action.transcript);
+      } else if (action.type === "restart") {
+        if (callRef.current && modeRef.current === "voz" && !busyRef.current)
+          window.setTimeout(() => startListeningRef.current(), 400);
+      } else if (action.type === "ask-touch") {
         callRef.current = false;
         setCallActive(false);
+        setListening(false);
         setMessages((prev) => [
           ...prev,
           {
             id: `voice-${Date.now()}`,
             role: "assistant",
-            content: `Preciso do microfone liberado para conversarmos por voz, ${treatmentRef.current}. Toque no telefone e permita, ou use a caixinha de texto.`,
+            content: `Não consegui ouvir agora, ${treatmentRef.current}. Toque no telefone para tentar de novo, ou fale pela caixinha de texto.`,
             attachmentName: null,
             createdAt: new Date().toISOString(),
           },
         ]);
-      } else if (callRef.current && event?.error !== "aborted") {
-        window.setTimeout(() => startListeningRef.current(), 600);
       }
+    };
+    recognition.onstart = () => {
+      setListening(true);
+      window.clearTimeout(watchdogRef.current);
+      watchdogRef.current = window.setTimeout(() => {
+        try { recognition.stop(); } catch { /* já parado */ }
+      }, 10_000);
+    };
+    recognition.onend = () => {
+      setListening(false);
+      window.clearTimeout(watchdogRef.current);
+      apply({ type: "end" });
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    recognition.onresult = (event: any) => {
+      let transcript = "";
+      let isFinal = false;
+      for (const result of event.results ?? []) {
+        transcript += result?.[0]?.transcript ?? "";
+        if (result?.isFinal) isFinal = true;
+      }
+      if (transcript.trim()) setHeard(transcript.trim());
+      apply(isFinal ? { type: "final", transcript } : { type: "interim", transcript });
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    recognition.onerror = (event: any) => {
+      setListening(false);
+      if (event?.error === "not-allowed" || event?.error === "service-not-allowed") {
+        apply({ type: "error", error: event.error });
+      }
+      // no-speech/aborted: o onend decide (parcial responde ou ciclo).
     };
     recognitionRef.current = recognition;
     try {
@@ -239,7 +271,9 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
   // ligação ouvindo. Se o navegador exigir toque/permissão, o primeiro
   // toque ativa, saúda e entra em ligação — sem quebrar.
   const greetByVoice = useCallback(() => {
-    if (greetedRef.current || modeRef.current === "texto" || !voiceOn) return;
+    const voiceEnabled =
+      voiceOn || window.localStorage.getItem("magnata-voice") === "on";
+    if (greetedRef.current || modeRef.current === "texto" || !voiceEnabled) return;
     const audio = new Audio(greetingAudioPath(new Date().getHours(), treatmentRef.current));
     audioRef.current = audio;
     const seq = ++speakSeqRef.current;
@@ -454,8 +488,9 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
           className="magnata-stage"
           aria-label={callActive ? "MAGNATA em ligação" : "Toque no MAGNATA para entrar em ligação por voz"}
           onClick={() => {
-            if (!greetedRef.current) greetByVoice();
-            else if (!callActive && modeRef.current === "voz") startCall();
+            // Tocar no MAGNATA sempre (re)entra em ligação por voz,
+            // mesmo depois de ter digitado (modo texto não fica preso).
+            if (!callActive) startCall();
           }}
         >
           <span className="magnata-ring magnata-ring-outer" aria-hidden="true" />
@@ -496,9 +531,22 @@ export function MagnataPanel({ month, screen, onConfirmLaunch }: Props) {
             type="button"
             aria-label={voiceOn ? "Desligar voz do MAGNATA" : "Ligar voz do MAGNATA"}
             onClick={() => {
-              if (voiceOn) stopSpeaking();
-              window.localStorage.setItem("magnata-voice", voiceOn ? "off" : "on");
-              setVoiceOn((v) => !v);
+              if (voiceOn) {
+                stopSpeaking();
+                window.localStorage.setItem("magnata-voice", "off");
+                setVoiceOn(false);
+              } else {
+                // Religar a voz sai do modo texto e volta à ligação:
+                // pergunta falada volta falando (Paulo, 28/12 15:13).
+                window.localStorage.setItem("magnata-voice", "on");
+                setVoiceOn(true);
+                modeRef.current = "voz";
+                setMode("voz");
+                callRef.current = true;
+                setCallActive(true);
+                if (!greetedRef.current) greetByVoice();
+                else startListeningRef.current();
+              }
             }}
             className="inline-flex items-center justify-center gap-1 rounded-control bg-sheet px-3 text-xs text-muted"
           >

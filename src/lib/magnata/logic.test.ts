@@ -1,9 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  capabilitiesAnswer,
   financeAnswer,
   greetingAudioPath,
   greetingForHour,
+  MAGNATA_VOICE_RATE,
+  isCapabilityQuestion,
+  nextListeningAction,
+  routeToBrain,
   memoryAnswer,
   sanitizeHistory,
   ttsRequestBody,
@@ -176,7 +181,75 @@ describe("MAGNATA — correção 28/12 tarde (11 itens)", () => {
   });
   it("voz de resposta é masculina grave gerada no servidor", () => {
     const body = ttsRequestBody("Boa noite, senhor.");
-    assert.equal(body.voice, "Fritz-PlayAI");
+    assert.equal(body.model, "canopylabs/orpheus-v1-english");
+    assert.equal(body.voice, "troy");
     assert.equal(body.response_format, "mp3");
+  });
+  it("velocidade da voz é 1,2x (Paulo aprovou a voz e mandou só acelerar)", () => {
+    assert.equal(MAGNATA_VOICE_RATE, 1.2);
+  });
+});
+
+describe("MAGNATA — roteamento (Paulo, 28/12/2026 15:13)", () => {
+  const paulo: FinanceSummary = {
+    month: "2026-12", incomeCents: 700_000, expenseCents: 0,
+    balanceCents: 700_000, goalCents: 150_000, transactionCount: 2,
+  };
+  it("'faz um resumo do que vc pode fazer' NÃO cai no resumo financeiro", () => {
+    const q = "Faz um resumo do que vc pode fazer aqui nesse app";
+    assert.equal(isCapabilityQuestion(q), true);
+    assert.equal(financeAnswer(q, paulo, "senhor"), null);
+    assert.equal(routeToBrain(q), true);
+  });
+  it("capacidades reais, sem inventar banco conectado nem voo na web", () => {
+    const reply = capabilitiesAnswer("senhor");
+    assert.match(reply, /QR Code/);
+    assert.match(reply, /caderneta de fiado/);
+    assert.match(reply, /imagem/);
+    assert.match(reply, /ainda não está ligada/);
+    assert.match(reply, /aplicativo instalado/);
+    assert.doesNotMatch(reply, /7\.000|1\.500/);
+    assert.match(localButlerReply("o que vc pode fazer aqui?", paulo, "senhor", 15), /caderneta/);
+  });
+  it("'quanto entrou esse mês' continua certo e local", () => {
+    assert.match(financeAnswer("quanto entrou esse mês?", paulo, "senhor") ?? "", /7\.000,00/);
+    assert.equal(routeToBrain("quanto entrou esse mês?"), false);
+    assert.match(financeAnswer("faz um resumo do mês", paulo, "senhor") ?? "", /7\.000,00/);
+    assert.match(financeAnswer("qual minha meta?", paulo, "senhor") ?? "", /1\.500,00/);
+  });
+  it("pergunta geral vai ao cérebro (mock), comando financeiro não", async () => {
+    const calls: string[] = [];
+    const mockBrain = async (q: string) => { calls.push(q); return "resposta do cérebro"; };
+    const answer = async (q: string) =>
+      routeToBrain(q) ? mockBrain(q) : financeAnswer(q, paulo, "senhor");
+    assert.equal(await answer("qual a capital da França?"), "resposta do cérebro");
+    assert.equal(await answer("me conta uma novidade"), "resposta do cérebro");
+    assert.match((await answer("quanto sobra?")) ?? "", /7\.000,00/);
+    assert.deepEqual(calls, ["qual a capital da França?", "me conta uma novidade"]);
+  });
+});
+
+describe("MAGNATA — escuta real (Paulo, 28/12/2026 15:14)", () => {
+  it("'Fala comigo, magnata' parcial sem final dispara resposta no fim", () => {
+    let s = { heard: "", sent: false, silentCycles: 0 };
+    let r = nextListeningAction(s, { type: "interim", transcript: "Fala comigo, magnata" });
+    s = r.state;
+    r = nextListeningAction(s, { type: "end" });
+    assert.deepEqual(r.action, { type: "send", transcript: "Fala comigo, magnata" });
+  });
+  it("final dispara uma vez só; silêncio repetido pede toque", () => {
+    let s = { heard: "", sent: false, silentCycles: 0 };
+    let r = nextListeningAction(s, { type: "final", transcript: "quanto sobra?" });
+    assert.equal(r.action.type, "send");
+    r = nextListeningAction(r.state, { type: "end" });
+    assert.equal(r.action.type, "wait");
+    s = { heard: "", sent: false, silentCycles: 0 };
+    for (let i = 0; i < 2; i++) {
+      r = nextListeningAction(s, { type: "end" }); s = r.state;
+      assert.equal(r.action.type, "restart");
+    }
+    r = nextListeningAction(s, { type: "timeout" });
+    assert.equal(r.action.type, "ask-touch");
+    assert.equal(nextListeningAction(s, { type: "error", error: "not-allowed" }).action.type, "ask-touch");
   });
 });

@@ -84,23 +84,65 @@ export function parseLaunchIntent(text: string): LaunchProposal | null {
   return { kind, amountCents, categoryId, note: note.charAt(0).toUpperCase() + note.slice(1) };
 }
 
+/**
+ * Pergunta sobre capacidades/funções do app ou do MAGNATA.
+ * Feedback real de Paulo (28/12/2026 15:13): "Faz um resumo do que vc
+ * pode fazer aqui nesse app" caiu no resumo financeiro local porque a
+ * palavra "resumo" roubava a pergunta. Capacidade/conversa geral vai
+ * ao cérebro; o local abaixo é só reserva honesta sem cérebro.
+ */
+export function isCapabilityQuestion(text: string): boolean {
+  const t = normalize(text);
+  return /(o que (vc|voce|tu) (pode|consegue|sabe) fazer|resumo do que (vc|voce|tu)|quais (sao )?(as )?(suas|tuas) funcoes|o que (da|dá) pra fazer (aqui|nesse app|neste app|no app)|para que serve (esse|este|o) app|como funciona (esse|este|o) app|o que (vc|voce) faz (aqui|nesse app|neste app)|me (ajuda|ensina) a usar|como (eu )?uso (esse|este|o) app)/.test(t);
+}
+
+/** Capacidades REAIS de hoje, sem inventar função que não existe na web. */
+export function capabilitiesAnswer(treatment: Treatment): string {
+  return (
+    `Aqui no FinanceLab eu posso, ${treatment}: conversar por voz em ligação e responder dúvidas; ` +
+    `dizer quanto entrou, saiu, sobra e como está a meta, com os números reais da sua conta; ` +
+    `lançar entrada ou gasto por voz ou texto, sempre pedindo sua confirmação antes de gravar; ` +
+    `ler imagem ou comprovante que o senhor anexar e descrever o que tem nela; ` +
+    `na loja, ler QR Code e código de barras para cadastrar produto, controlar estoque, vender baixando o estoque e gerar QR Pix na sua chave; ` +
+    `na caderneta de fiado, anotar quem deve, quanto e desde quando, e preparar a cobrança educada no WhatsApp com Pix direto na sua chave, sem segurar dinheiro; ` +
+    `e lembrar da nossa conversa para retomar de onde paramos. ` +
+    `A conexão com o banco pelo Open Finance está chegando e ainda não está ligada nesta conta, então não vou fingir que conectei. ` +
+    `Voar por cima dos outros apps é no aplicativo instalado, com as permissões que o senhor aceitar; aqui na web eu fico dentro do FinanceLab.`
+  ).replaceAll("o senhor", treatment === "madame" ? "a senhora" : "o senhor");
+}
+
+/**
+ * Rota da conversa: "cerebro" para pergunta geral/capacidades (com
+ * contexto de números, tela e histórico); "local" só para comando
+ * financeiro claro, que o FinanceLab calcula sem inventar número.
+ */
+export function routeToBrain(text: string): boolean {
+  if (isCapabilityQuestion(text)) return true;
+  const t = normalize(text);
+  const clearFinance =
+    /(quanto (entrou|saiu|sobra|ganhei|gastei)|qual (o|a) (saldo|sobra|meta)|minha meta|meta do mes|como (esta|ta) (meu|o) dinheiro|resumo (do mes|financeiro|do dinheiro|das contas|de entradas|de saidas))/.test(t);
+  return !clearFinance;
+}
+
 /** Resposta financeira determinística: número vem do FinanceLab, nunca inventado. */
 export function financeAnswer(text: string, summary: FinanceSummary, treatment: Treatment): string | null {
   const t = normalize(text);
+  // Pergunta de capacidades nunca vira resumo financeiro (Paulo, 28/12 15:13).
+  if (isCapabilityQuestion(text)) return null;
   const { incomeCents, expenseCents, balanceCents, goalCents, transactionCount } = summary;
   const zero = transactionCount === 0;
 
-  if (/(quanto entrou|entradas|recebi quanto|quanto ganhei)/.test(t)) {
+  if (/(quanto entrou|entradas (do mes|de hoje|totais)|total de entradas|recebi quanto|quanto ganhei)/.test(t)) {
     return zero
       ? `Ainda não entrou nada neste mês, ${treatment}. Está tudo zerado até o senhor lançar a primeira entrada.`.replace("o senhor", treatment === "madame" ? "a senhora" : "o senhor")
       : `Entraram ${formatBRL(incomeCents)} neste mês, ${treatment}.`;
   }
-  if (/(quanto saiu|saidas|gastei quanto|quanto gastei|despesas)/.test(t)) {
+  if (/(quanto saiu|saidas (do mes|de hoje|totais)|total de saidas|gastei quanto|quanto gastei|despesas (do mes|de hoje))/.test(t)) {
     return zero
       ? `Ainda não saiu nada neste mês, ${treatment}. Nenhum lançamento até agora.`
       : `Saíram ${formatBRL(expenseCents)} neste mês, ${treatment}.`;
   }
-  if (/(quanto sobra|sobra|saldo|remanescente|como (esta|ta) (meu|o) dinheiro|resumo)/.test(t)) {
+  if (/(quanto sobra|sobra quanto|qual (a|e a) sobra|meu saldo|saldo (atual|do mes|remanescente)|remanescente|como (esta|ta) (meu|o) dinheiro|resumo (do mes|financeiro|do dinheiro|das contas|de entradas|de saidas)|^(faz|faca|me da|me passa) (um )?resumo[.!?]?$)/.test(t.trim())) {
     if (zero) {
       return `Está tudo zerado, ${treatment}: entradas ${formatBRL(0)}, saídas ${formatBRL(0)}, saldo ${formatBRL(0)} e meta ${formatBRL(goalCents)}. O saldo aparece conforme ${treatment === "madame" ? "a senhora" : "o senhor"} lança.`;
     }
@@ -112,7 +154,7 @@ export function financeAnswer(text: string, summary: FinanceSummary, treatment: 
         : " Sem meta definida neste mês.";
     return `Neste mês, ${treatment}: entraram ${formatBRL(incomeCents)}, saíram ${formatBRL(expenseCents)} e sobram ${formatBRL(balanceCents)}.${goalPart}`;
   }
-  if (/\bmeta\b/.test(t)) {
+  if (/(minha meta|meta (do mes|financeira|de economia)|qual (a|e a) meta|quanto falta (pra|para) (a )?meta|como (esta|ta) (a|minha) meta)/.test(t)) {
     return goalCents > 0
       ? `Sua meta deste mês é ${formatBRL(goalCents)}, ${treatment}. O saldo atual é ${formatBRL(balanceCents)}.`
       : `Ainda não há meta neste mês, ${treatment}. Ela começa zerada; defina a sua no painel da meta ou me diga o valor.`;
@@ -140,8 +182,8 @@ export function localButlerReply(
   if (/(quem e voce|seu nome|voce e o magnata)/.test(t)) {
     return `Sou o MAGNATA, ${treatment}, o mordomo do seu FinanceLab. Cuido das entradas, saídas, sobra e meta, e lanço o que ${pronome} mandar — sempre confirmando antes de gravar.`;
   }
-  if (/(o que voce faz|como voce ajuda|ajuda|o que posso (pedir|falar))/.test(t)) {
-    return `Posso dizer quanto entrou, saiu e sobra neste mês, como está a meta, e lançar entrada ou gasto por voz — por exemplo: "lança um gasto de 50 no mercado". Também guardo nossa conversa para ${pronome} não perder nada.`;
+  if (isCapabilityQuestion(text) || /(o que voce faz|como voce ajuda|o que posso (pedir|falar))/.test(t)) {
+    return capabilitiesAnswer(treatment);
   }
   if (/(obrigad|valeu|muito bem|parabens)/.test(t)) {
     return `Às ordens, ${treatment}. Estou aqui para cuidar do seu dinheiro.`;
@@ -352,7 +394,17 @@ export function memoryAnswer(
   return parts.join(" ");
 }
 
-/** Arquivo da saudação pré-gravada na voz grave aprovada (Ryan, -6Hz/-6%). */
+/**
+ * Velocidade da voz do MAGNATA (Paulo, 28/12/2026 15:23): a voz
+ * brasileira aprovada ("ficou perfeito"), acelerada só para 1,2x —
+ * nem rápida nem lenta. A saudação pré-gravada já nasce nessa
+ * velocidade (scripts/gerar-voz-magnata.py, rate +18%: a aprovada
+ * era -2%, e -2% × 1,2 ≈ +18%); a resposta dinâmica gerada no
+ * servidor é tocada a 1,2x com o timbre preservado.
+ */
+export const MAGNATA_VOICE_RATE = 1.2;
+
+/** Arquivo da saudação pré-gravada na voz grave aprovada (Antonio, -6Hz/+18%). */
 export function greetingAudioPath(hour: number, treatment: Treatment): string {
   const part = hour >= 5 && hour < 12 ? "dia" : hour >= 12 && hour < 18 ? "tarde" : "noite";
   return `/voz/saudacao-${part}-${treatment}.mp3`;
@@ -361,15 +413,74 @@ export function greetingAudioPath(hour: number, treatment: Treatment): string {
 /**
  * Voz de resposta gerada no servidor (nunca a robótica do navegador,
  * reprovação de Paulo 28/12/2026): TTS masculino grave via Groq, mesma
- * chave do cérebro. Saudação é a pré-gravada Ryan aprovada; resposta
- * dinâmica usa esta voz grave de mordomo. Sem chave, silêncio honesto
+ * chave do cérebro. Saudação é a pré-gravada brasileira aprovada;
+ * resposta dinâmica usa esta voz grave de mordomo, tocada a 1,2x.
+ * Sem chave, silêncio honesto
  * com texto na tela — nunca voz feminina nem robótica fingindo.
  */
 export function ttsRequestBody(text: string, env: Record<string, string | undefined> = {}) {
   return {
-    model: env.MAGNATA_TTS_MODEL?.trim() || "playai-tts",
-    voice: env.MAGNATA_TTS_VOICE?.trim() || "Fritz-PlayAI",
+    model: env.MAGNATA_TTS_MODEL?.trim() || "canopylabs/orpheus-v1-english",
+    voice: env.MAGNATA_TTS_VOICE?.trim() || "troy",
     input: text.replace(/[📎*_#]/g, "").slice(0, 900),
     response_format: "mp3",
+  };
+}
+
+/**
+ * Escuta real (Paulo, 28/12/2026 15:14): "Fala comigo, magnata" ficou
+ * só em "Ouvindo você", sem responder. No Android o reconhecimento
+ * muitas vezes entrega só transcrição parcial e encerra sem "final":
+ * a parcial ouvida TEM que disparar a resposta. Sem fala nenhuma,
+ * estado honesto: volta a ouvir poucas vezes e depois pede toque —
+ * nunca "ouvindo" parado para sempre.
+ */
+export type ListeningState = { heard: string; sent: boolean; silentCycles: number };
+export type ListeningEvent =
+  | { type: "interim"; transcript: string }
+  | { type: "final"; transcript: string }
+  | { type: "end" }
+  | { type: "error"; error: string }
+  | { type: "timeout" };
+export type ListeningAction =
+  | { type: "send"; transcript: string }
+  | { type: "restart" }
+  | { type: "ask-touch" }
+  | { type: "wait" };
+
+export const MAX_SILENT_CYCLES = 3;
+
+export function nextListeningAction(
+  state: ListeningState,
+  event: ListeningEvent,
+): { state: ListeningState; action: ListeningAction } {
+  if (event.type === "interim") {
+    return { state: { ...state, heard: event.transcript }, action: { type: "wait" } };
+  }
+  if (event.type === "final") {
+    const transcript = event.transcript.trim() || state.heard.trim();
+    if (transcript && !state.sent)
+      return {
+        state: { heard: transcript, sent: true, silentCycles: 0 },
+        action: { type: "send", transcript },
+      };
+    return { state, action: { type: "wait" } };
+  }
+  if (event.type === "error" && (event.error === "not-allowed" || event.error === "service-not-allowed")) {
+    return { state: { ...state, silentCycles: MAX_SILENT_CYCLES }, action: { type: "ask-touch" } };
+  }
+  // end / timeout / erro sem fala: parcial ouvida responde; silêncio
+  // conta ciclo e, no limite, pede toque em vez de fingir escuta.
+  const heard = state.heard.trim();
+  if (heard && !state.sent)
+    return {
+      state: { heard, sent: true, silentCycles: 0 },
+      action: { type: "send", transcript: heard },
+    };
+  if (state.sent) return { state, action: { type: "wait" } };
+  const silentCycles = state.silentCycles + 1;
+  return {
+    state: { heard: "", sent: false, silentCycles },
+    action: silentCycles >= MAX_SILENT_CYCLES ? { type: "ask-touch" } : { type: "restart" },
   };
 }
