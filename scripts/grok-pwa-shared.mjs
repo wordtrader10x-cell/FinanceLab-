@@ -150,8 +150,11 @@ export function renderWebManifest(hostHeader) {
       start_url: "/",
       scope: "/",
       display: "standalone",
-      background_color: "#050b16",
-      theme_color: "#050b16",
+      description:
+        "Planejador de orçamento com entradas, saídas, categorias, meta de poupança e saldo remanescente.",
+      lang: "pt-BR",
+      background_color: "#090909",
+      theme_color: "#090909",
       icons: [
         { src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
         { src: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
@@ -177,7 +180,7 @@ export function grokPwaHeadTags(appName = DEFAULT_APP_NAME) {
       "apple-mobile-web-app-status-bar-style",
       '<meta name="apple-mobile-web-app-status-bar-style" content="black">',
     ],
-    ["theme-color", '<meta name="theme-color" content="#050b16">'],
+    ["theme-color", '<meta name="theme-color" content="#090909">'],
   ];
 }
 

@@ -38,7 +38,7 @@ export function BudgetApp() {
 function AccountRequired() {
   return (
     <main className="grid min-h-screen place-items-center bg-paper px-5 text-ink">
-      <section className="w-full max-w-md rounded-panel border border-line bg-sheet p-7 text-center">
+      <section className="w-full max-w-md rounded-panel border border-line bg-sheet p-5 text-center sm:p-7">
         <p className="font-display text-3xl">FinanceLab</p>
         <h1 className="mt-4 text-xl font-semibold">Entre para acessar suas finanças</h1>
         <p className="mt-2 text-sm text-muted">Crie uma conta ou entre para manter lançamentos e metas sincronizados entre seus dispositivos.</p>
@@ -168,9 +168,9 @@ function Planner() {
   return (
     <div className="min-h-screen bg-paper text-ink">
       <div className="h-1.5 bg-accent" />
-      <main className="mx-auto grid max-w-6xl gap-6 px-4 pt-5 pb-28 sm:px-6 md:pb-10">
+      <main className="mx-auto grid w-full max-w-6xl gap-4 px-3 pt-4 pb-24 sm:gap-6 sm:px-6 sm:pt-5 md:pb-10">
         {showImportPrompt ? (
-          <section className="rounded-panel border border-line bg-sheet p-5">
+          <section className="rounded-panel border border-line bg-sheet p-4 sm:p-5">
             <h2 className="font-semibold">Dados encontrados neste aparelho</h2>
             <p className="mt-1 text-sm text-muted">A conta está vazia. Você pode importar os lançamentos locais para esta conta. A importação só acontece com sua confirmação.</p>
             {importError ? <p role="alert" className="mt-2 text-sm text-expense">{importError}</p> : null}
@@ -196,12 +196,12 @@ function Planner() {
             </div>
           </section>
         ) : null}
-        <header className="flex flex-wrap items-center justify-between gap-5 border-b border-line pb-5">
-          <div className="flex min-w-0 items-center gap-4">
-            <div className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-sheet">
+        <header className="flex flex-col gap-3 border-b border-line pb-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-5 sm:pb-5">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-4">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-sheet sm:size-12">
               <svg
                 viewBox="0 0 48 48"
-                className="size-8"
+                className="size-7 sm:size-8"
                 fill="none"
                 aria-hidden="true"
               >
@@ -219,18 +219,18 @@ function Planner() {
               </svg>
             </div>
 
-            <div className="min-w-0 border-r border-line pr-4">
+            <div className="min-w-0 shrink-0 border-r border-line pr-3 sm:pr-4">
               <p className="text-[10px] font-semibold uppercase tracking-[0.18em]">
                 <span className="text-accent">IMPÉRIO</span>{" "}
                 <span className="text-ink">DIGITAL LAB</span>
               </p>
-              <p className="mt-1 text-xs tracking-[0.12em] text-muted">
+              <p className="mt-1 hidden text-xs tracking-[0.12em] text-muted min-[430px]:block">
                 TECNOLOGIA · INTELIGÊNCIA · FINANÇAS
               </p>
             </div>
 
             <div className="min-w-0">
-              <p className="font-display text-3xl leading-none tracking-tight">
+              <p className="font-display text-2xl leading-none tracking-tight sm:text-3xl">
                 <span className="text-accent">FINANCE</span><span className="text-ink">LAB</span>
               </p>
               <p className="mt-1 text-xs text-muted">
@@ -239,9 +239,9 @@ function Planner() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
             <UserButton />
-            <div className="flex items-center gap-1 rounded-xl border border-line bg-sheet px-1">
+            <div className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-line bg-sheet px-1 sm:flex-none">
               <Button
                 variant="ghost"
                 size="icon"
@@ -250,7 +250,7 @@ function Planner() {
               >
                 <ChevronLeft className="size-5" />
               </Button>
-              <p className="min-w-36 text-center text-sm font-semibold">
+              <p className="min-w-0 flex-1 truncate text-center text-sm font-semibold sm:min-w-36 sm:flex-none">
                 {monthLabel(month)}
               </p>
               <Button
@@ -265,8 +265,19 @@ function Planner() {
           </div>
         </header>
 
-        <section className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)]">
-          <div className="grid gap-6">
+        {/* Espaço reservado do MAGNATA (pedido do Paulo, 28/12/2026): fica o
+            espaço preto abaixo do nome FINANCELAB, sem cobrir a tela. O
+            MAGNATA em si entra numa rodada seguinte; aqui é só o lugar dele. */}
+        <section className="magnata-slot" data-magnata-slot aria-label="Espaço reservado para o MAGNATA">
+          <div className="grid justify-items-center gap-2">
+            <span className="magnata-slot-ring" aria-hidden="true">M</span>
+            <p className="text-xs font-semibold tracking-[0.28em] text-accent">MAGNATA</p>
+            <p className="text-xs text-muted">Espaço reservado — ele aparece aqui ao abrir o FinanceLab.</p>
+          </div>
+        </section>
+
+        <section className="grid items-start gap-4 sm:gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,0.85fr)]">
+          <div className="grid min-w-0 gap-4 sm:gap-6">
             <div>
               <p className="text-sm font-medium text-muted">Saldo remanescente</p>
               <h1
@@ -287,7 +298,7 @@ function Planner() {
             </dl>
           </div>
 
-          <section className="rounded-panel border border-line bg-sheet p-6">
+          <section className="rounded-panel border border-line bg-sheet p-4 sm:p-6">
             <div className="flex items-center gap-2 text-sm font-medium text-muted">
               <PiggyBank className="size-4" aria-hidden="true" />
               Depois da meta
@@ -302,7 +313,7 @@ function Planner() {
             </p>
             <p className="mt-2 text-sm text-muted">Saldo remanescente menos a meta de poupança.</p>
 
-            <div className="mt-6 border-t border-line pt-5">
+            <div className="mt-4 border-t border-line pt-4 sm:mt-6 sm:pt-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <h2 className="text-base font-semibold">Meta de poupança</h2>
@@ -371,14 +382,14 @@ function Planner() {
           </section>
         </section>
 
-        <section className="grid items-start gap-6 lg:grid-cols-2">
-          <section className="rounded-panel border border-line bg-sheet p-6">
+        <section className="grid items-start gap-4 sm:gap-6 lg:grid-cols-2">
+          <section className="rounded-panel border border-line bg-sheet p-4 sm:p-6">
             <h2 className="text-lg font-semibold">Gastos por categoria</h2>
             <p className="mt-1 mb-5 text-sm text-muted">Só saídas deste mês, do maior para o menor.</p>
             <SpendChart transactions={monthTransactions} />
           </section>
 
-          <section className="rounded-panel border border-line bg-sheet p-6">
+          <section className="rounded-panel border border-line bg-sheet p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-semibold">Lançamentos</h2>
@@ -409,8 +420,8 @@ function Planner() {
                   onClick={() => setFilter(value)}
                   className={
                     filter === value
-                      ? "h-10 rounded-sm bg-sheet text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                      : "h-10 rounded-sm text-sm font-medium text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      ? "h-11 rounded-sm bg-sheet text-sm font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      : "h-11 rounded-sm text-sm font-medium text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   }
                 >
                   {label}
@@ -566,7 +577,7 @@ function Stat({
   }[tone];
 
   return (
-    <div className="min-w-0 px-3 py-4 sm:px-5">
+    <div className="min-w-0 px-2 py-3 sm:px-5 sm:py-4">
       <dt className="text-[10px] font-semibold uppercase tracking-[0.16em] text-muted sm:text-xs">
         {label}
       </dt>

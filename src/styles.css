@@ -35,12 +35,15 @@
 @layer base {
   html {
     color-scheme: dark;
+    overflow-x: clip;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
   body {
     margin: 0;
+    max-width: 100%;
+    overflow-x: clip;
     background:
       radial-gradient(ellipse at 15% 0%, rgb(201 166 83 / 7%), transparent 38%),
       radial-gradient(ellipse at 90% 15%, rgb(201 166 83 / 4%), transparent 32%),
@@ -61,7 +64,11 @@
     cursor: pointer;
   }
 
-  input, select {
+  input, select, textarea {
+    max-width: 100%;
+  }
+
+  img, svg, video, canvas {
     max-width: 100%;
   }
 }
@@ -141,4 +148,54 @@
   .modal-panel[data-state="closed"] {
     animation: none;
   }
+}
+
+/* FinanceLab compacto no celular (28/12/2026) + espaço reservado do MAGNATA.
+   Só layout: nenhuma regra de negócio muda aqui. */
+@layer components {
+  .magnata-slot {
+    display: grid;
+    place-items: center;
+    min-height: 10rem;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-panel);
+    background:
+      radial-gradient(circle at 50% 42%, rgb(201 166 83 / 10%), transparent 55%),
+      #000;
+    padding: 1rem;
+    text-align: center;
+  }
+  .magnata-slot-ring {
+    display: grid;
+    place-items: center;
+    width: 4.5rem;
+    height: 4.5rem;
+    border: 1px solid var(--color-line-strong);
+    border-radius: 999px;
+    box-shadow: 0 0 0 0.5rem rgb(201 166 83 / 5%), 0 0 24px rgb(201 166 83 / 12%);
+    color: var(--color-accent);
+    font-family: var(--font-display);
+    font-size: 1.5rem;
+  }
+  @media (min-width: 40rem) {
+    .magnata-slot { min-height: 11.25rem; }
+  }
+}
+
+@media (max-width: 40rem) {
+  :root {
+    --text-hero: clamp(2.1rem, 10.5vw, 2.75rem);
+    --text-figure: clamp(1.5rem, 7vw, 1.9rem);
+  }
+  /* Input >=16px: evita o zoom automático do iPhone ao tocar no campo.
+     A classe text-figure do campo Valor continua vencendo esta regra. */
+  input, select, textarea { font-size: 1rem; }
+  /* Alvo de toque mínimo de 44px em botões e links de ação. */
+  button, [role="button"] { min-height: 2.75rem; }
+  .modal-panel {
+    padding: 1rem;
+    padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+    max-height: 94dvh;
+  }
+  .dock { padding-inline: 0.75rem; }
 }

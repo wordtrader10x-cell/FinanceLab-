@@ -83,10 +83,10 @@ export function SpendChart({ transactions }: { transactions: Transaction[] }) {
             <YAxis
               type="category"
               dataKey="name"
-              width={108}
+              width={width < 400 ? 84 : 108}
               axisLine={false}
               tickLine={false}
-              tick={{ fill: "var(--color-muted)", fontSize: 13, fontFamily: "var(--font-sans)" }}
+              tick={{ fill: "var(--color-muted)", fontSize: width < 400 ? 12 : 13, fontFamily: "var(--font-sans)" }}
             />
             <Tooltip cursor={{ fill: "transparent" }} content={<SpendTooltip />} />
             <Bar
@@ -103,8 +103,8 @@ export function SpendChart({ transactions }: { transactions: Transaction[] }) {
         {rows.map((row) => (
           <li key={row.id} className="flex items-baseline gap-3 text-sm">
             <span className="min-w-0 flex-1 truncate">{row.name}</span>
-            <span className="w-10 shrink-0 text-right tabular-nums text-muted">{row.pct}%</span>
-            <span className="w-32 shrink-0 text-right font-semibold tabular-nums">{formatBRL(row.cents)}</span>
+            <span className="w-9 shrink-0 text-right tabular-nums text-muted sm:w-10">{row.pct}%</span>
+            <span className="w-28 shrink-0 text-right font-semibold tabular-nums sm:w-32">{formatBRL(row.cents)}</span>
           </li>
         ))}
       </ul>

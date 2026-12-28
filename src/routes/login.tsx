@@ -36,8 +36,8 @@ function LoginPage() {
 
   return (
     <main className="grid min-h-screen place-items-center bg-paper px-4 py-10 text-ink">
-      <section className="w-full max-w-md rounded-panel border border-line bg-sheet p-7 shadow-xl">
-        <Link to="/" className="text-sm text-muted hover:underline">← Voltar ao FinanceLab</Link>
+      <section className="w-full max-w-md rounded-panel border border-line bg-sheet p-5 shadow-xl sm:p-7">
+        <Link to="/" className="inline-flex min-h-11 items-center text-sm text-muted hover:underline">← Voltar ao FinanceLab</Link>
         <p className="mt-6 font-display text-3xl">FinanceLab</p>
         <h1 className="mt-2 text-xl font-semibold">{mode === "login" ? "Acesse sua conta" : "Crie sua conta"}</h1>
         <p className="mt-2 text-sm text-muted">Seus lançamentos e metas ficam sincronizados com sua conta.</p>
@@ -50,7 +50,7 @@ function LoginPage() {
         </form>
         <p className="mt-5 text-center text-sm text-muted">
           {mode === "login" ? "Ainda não tem conta?" : "Já tem uma conta?"}{" "}
-          <button type="button" className="font-semibold text-ink underline" onClick={() => { setMode(mode === "login" ? "register" : "login"); setError(""); }}>
+          <button type="button" className="min-h-11 font-semibold text-ink underline" onClick={() => { setMode(mode === "login" ? "register" : "login"); setError(""); }}>
             {mode === "login" ? "Criar conta" : "Entrar"}
           </button>
         </p>
