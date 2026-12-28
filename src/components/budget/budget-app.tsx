@@ -283,6 +283,8 @@ function Planner() {
           incomeCents={income}
           expenseCents={expenses}
           balanceCents={balance}
+          goalCents={goal}
+          transactionCount={monthTransactions.length}
           onConfirmLaunch={(draft) => {
             // Mesmo caminho do formulário: grava local na hora (painel e
             // saldo mudam já) e sincroniza; falha mantém o lançamento
@@ -337,6 +339,22 @@ function Planner() {
                 return false;
               });
             return { balanceCents, synced };
+          }}
+          onSetGoal={(cents) => {
+            // Mesmo caminho do formulário de meta: grava local na hora
+            // (painel muda já) e sincroniza; falha mantém a meta local
+            // e mostra sincronização pendente, sem fingir.
+            setMonthGoal(month, cents);
+            const synced = saveBudgetGoal({ data: { month, cents } })
+              .then(() => {
+                setSyncMessage("Conta sincronizada");
+                return true;
+              })
+              .catch(() => {
+                setSyncMessage("Alteração salva neste aparelho; sincronização pendente.");
+                return false;
+              });
+            return { balanceCents: balance, synced };
           }}
         />
 

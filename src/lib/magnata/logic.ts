@@ -510,6 +510,111 @@ export function claimsLaunchRecorded(text: string): boolean {
     /^lancado\b/.test(t.trim());
 }
 
+
+/**
+ * Meta por ordem direta (Paulo, 28/12/2026 19:26: pediu para ajustar
+ * a meta para R$ 3.000 e o MAGNATA disse que não tinha capacidade
+ * técnica e mandou tocar em "Alterar" — defeito). Ordem com valor
+ * executa no painel na hora; pergunta sobre a meta não altera nada.
+ */
+const GOAL_ORDER =
+  /\b(altera|alterar|muda|mudar|troca|trocar|coloca|coloque|colocar|define|defina|definir|ajusta|ajustar|aumenta|aumentar|diminui|diminuir|reduz|reduzir|sobe|subir|baixa|baixar|deixa|deixar|poe|por|estabelece|fixa|fixar|quero|preciso|faz|fazer|zera|zerar|tira|tirar|remove|remover|apaga|apagar)\b[^.!?]*\bmeta\b|\bmeta\b[^.!?]*\b(para|pra|em)\b|^\s*meta\s+(zero|zerada)\b/;
+
+function isGoalQuestion(t: string): boolean {
+  return (
+    /^(quanto|qual|quais|quando|onde|como|por ?que|quem)\b/.test(t.trim()) ||
+    /\b(quanto falta|qual (a|e a|minha) meta|minha meta e|sera que|se eu)\b/.test(t)
+  );
+}
+
+function goalAmountCents(t: string): number | null {
+  if (/\b(zera|zerar|zerada|sem meta|tira|tirar|remove|remover|apaga|apagar|exclui|excluir)\b[^.!?]*\bmeta\b|\bmeta\b[^.!?]*(zero|zerada|\b0(?:,00)?\b)/.test(t))
+    return 0;
+  // Valor depois de "para/em" vence valor antigo citado antes
+  // ("meta atual é 1.500, altera para 3.000").
+  const tail = t.match(/\b(?:para|pra|em)\s+(.+)$/);
+  if (tail) {
+    const fromTail = parseNumericAmountCents(tail[1]) ?? parseSpokenAmountCents(tail[1]);
+    if (fromTail) return fromTail;
+    if (/^0(?:,00)?\b/.test(tail[1].trim())) return 0;
+  }
+  return parseNumericAmountCents(t) ?? parseSpokenAmountCents(t);
+}
+
+/** Ordem de meta com valor: pronta para GRAVAR DIRETO no painel. */
+export function parseGoalCommand(text: string): { amountCents: number } | null {
+  const t = normalize(text);
+  if (!/\bmeta\b/.test(t) || isGoalQuestion(t) || !GOAL_ORDER.test(t)) return null;
+  const amountCents = goalAmountCents(t);
+  return amountCents === null ? null : { amountCents };
+}
+
+/** Ordem de meta sem valor ("altera a meta"): pergunta uma vez, curto. */
+export function parseGoalClarification(text: string): boolean {
+  const t = normalize(text);
+  return /\bmeta\b/.test(t) && !isGoalQuestion(t) && GOAL_ORDER.test(t) && goalAmountCents(t) === null;
+}
+
+/** Resposta à pergunta única: "três mil", "3.000", "zero", "0". */
+export function completeGoalClarification(answer: string): number | null {
+  const t = normalize(answer).trim();
+  if (/^(zero|0(?:,00)?|sem meta|nenhuma)[.!]?$/.test(t)) return 0;
+  if (parseGoalCommand(answer)) return parseGoalCommand(answer)!.amountCents;
+  return parseNumericAmountCents(t) ?? parseSpokenAmountCents(t);
+}
+
+export function goalClarificationReply(treatment: Treatment): string {
+  return `Ainda não alterei a meta, ${treatment}. Para quanto?`;
+}
+
+/** Só depois de gravar a meta de verdade no painel. */
+export function goalRecordedReply(
+  amountCents: number,
+  treatment: Treatment,
+  balanceCents: number,
+  syncPending = false,
+): string {
+  const base =
+    amountCents <= 0
+      ? `Meta zerada, ${treatment}: sem meta neste mês. A sobra atual é ${formatBRL(balanceCents)}.`
+      : balanceCents >= amountCents
+        ? `Meta alterada, ${treatment}: ${formatBRL(amountCents)}. A sobra atual é ${formatBRL(balanceCents)} e já cobre a meta.`
+        : `Meta alterada, ${treatment}: ${formatBRL(amountCents)}. A sobra atual é ${formatBRL(balanceCents)}; faltam ${formatBRL(amountCents - balanceCents)} para cobrir a meta.`;
+  return syncPending
+    ? `${base} Está salvo neste aparelho; a sincronização ficou pendente.`
+    : base;
+}
+
+/** Cérebro/local NUNCA pode afirmar que alterou a meta: quem grava é o painel. */
+export function claimsGoalChanged(text: string): boolean {
+  const t = normalize(text).replace(/\bnao (alterei|mudei|ajustei|defini|coloquei|zerei)\b[^.!?]*/g, "");
+  return (
+    /\b(alterei|mudei|ajustei|defini|coloquei|zerei)\b[^.!?]*\bmeta\b/.test(t) ||
+    /\bmeta\b[^.!?]*\b(alterada|atualizada|definida|ajustada|zerada)\b/.test(t)
+  );
+}
+
+/**
+ * Trava contra "não tenho capacidade técnica" para o que ele FAZ:
+ * lançar, corrigir/desfazer lançamento e alterar a meta (defeito
+ * 28/12/2026 19:26). Mandar o usuário fazer na mão também cai aqui.
+ */
+export function deniesOwnCapability(text: string): boolean {
+  const t = normalize(text);
+  return (
+    /\bnao (tenho|posso|consigo)\b[^.!?]*(capacidade|alterar|mudar|ajustar|lancar|registrar|corrigir|desfazer|executar)/.test(t) ||
+    /\bcapacidade tecnica\b/.test(t) ||
+    /\b(toque|toca|clique|clica|aperte|aperta)\b[^.!?]*\b(alterar|editar|novo lancamento)\b/.test(t)
+  );
+}
+
+export function capabilityTrapReply(treatment: Treatment): string {
+  return `Isso eu faço aqui mesmo, ${treatment}, sem o senhor precisar fazer na mão. É só mandar — por exemplo, "altera a meta para três mil" ou "lança uma entrada de trezentos" — que eu executo na hora e anuncio o resultado.`.replace(
+    "o senhor",
+    treatment === "madame" ? "a senhora" : "o senhor",
+  );
+}
+
 /**
  * Pergunta sobre capacidades/funções do app ou do MAGNATA.
  * Feedback real de Paulo (28/12/2026 15:13): "Faz um resumo do que vc
@@ -527,7 +632,7 @@ export function capabilitiesAnswer(treatment: Treatment): string {
   return (
     `Aqui no FinanceLab eu posso, ${treatment}: conversar por voz em ligação e responder dúvidas; ` +
     `dizer quanto entrou, saiu, sobra e como está a meta, com os números reais da sua conta; ` +
-    `lançar entrada ou gasto por voz ou texto na hora em que o senhor mandar, sem ficar pedindo confirmação; ` +
+    `lançar entrada ou gasto por voz ou texto na hora em que o senhor mandar, sem ficar pedindo confirmação; corrigir ou desfazer o último lançamento falando; alterar a meta de poupança para o valor que o senhor mandar, na hora; ` +
     `ler imagem ou comprovante que o senhor anexar e descrever o que tem nela; ` +
     `na loja, ler QR Code e código de barras para cadastrar produto, controlar estoque, vender baixando o estoque e gerar QR Pix na sua chave; ` +
     `na caderneta de fiado, anotar quem deve, quanto e desde quando, e preparar a cobrança educada no WhatsApp com Pix direto na sua chave, sem segurar dinheiro; ` +
@@ -546,7 +651,7 @@ export function routeToBrain(text: string): boolean {
   if (isCapabilityQuestion(text)) return true;
   const t = normalize(text);
   const clearFinance =
-    /(quanto (entrou|saiu|sobra|ganhei|gastei)|qual (o|a) (saldo|sobra|meta)|minha meta|meta do mes|como (esta|ta) (meu|o) dinheiro|resumo (do mes|financeiro|do dinheiro|das contas|de entradas|de saidas))/.test(t);
+    /(quanto (entrou|saiu|sobra|ganhei|gastei)|qual (o|a) (saldo|sobra|meta)|minha meta|meta do mes|(altera|muda|coloca|define|ajusta|zera)[^.!?]*meta|como (esta|ta) (meu|o) dinheiro|resumo (do mes|financeiro|do dinheiro|das contas|de entradas|de saidas))/.test(t);
   return !clearFinance;
 }
 
@@ -581,9 +686,11 @@ export function financeAnswer(text: string, summary: FinanceSummary, treatment: 
     return `Neste mês, ${treatment}: entraram ${formatBRL(incomeCents)}, saíram ${formatBRL(expenseCents)} e sobram ${formatBRL(balanceCents)}.${goalPart}`;
   }
   if (/(minha meta|meta (do mes|financeira|de economia)|qual (a|e a) meta|quanto falta (pra|para) (a )?meta|como (esta|ta) (a|minha) meta)/.test(t)) {
-    return goalCents > 0
-      ? `Sua meta deste mês é ${formatBRL(goalCents)}, ${treatment}. O saldo atual é ${formatBRL(balanceCents)}.`
-      : `Ainda não há meta neste mês, ${treatment}. Ela começa zerada; defina a sua no painel da meta ou me diga o valor.`;
+    if (goalCents <= 0)
+      return `Ainda não há meta neste mês, ${treatment}. A sobra atual é ${formatBRL(balanceCents)}. Me diga o valor — por exemplo, "altera a meta para três mil" — que eu defino na hora.`;
+    return balanceCents >= goalCents
+      ? `Sua meta deste mês é ${formatBRL(goalCents)}, ${treatment}. A sobra atual é ${formatBRL(balanceCents)} e já cobre a meta.`
+      : `Sua meta deste mês é ${formatBRL(goalCents)}, ${treatment}. A sobra atual é ${formatBRL(balanceCents)}; faltam ${formatBRL(goalCents - balanceCents)} para cobrir a meta.`;
   }
   return null;
 }
@@ -693,6 +800,8 @@ export type ScreenContext = {
   balanceCents: number;
   goalCents: number;
   transactionCount: number;
+  /** Última ação executada nesta sessão (ex.: meta alterada). */
+  lastAction?: string | null;
 };
 
 export type LojaContext = {
@@ -714,14 +823,34 @@ export function screenAnswer(
 ): string | null {
   const t = normalize(text);
   if (
-    !/(esta vendo|ta vendo|consegue ver|o que (tem|esta|ta) (na|nessa) tela|essa tela|minha tela|o que voce ve)/.test(t)
+    !/(esta vendo|ta vendo|consegue ver|o que (tem|esta|ta) (na|nessa) tela|essa tela|minha tela|o que voce ve|ve (a|minha) tela|tela em tempo real)/.test(t)
   )
     return null;
   const pronome = treatment === "madame" ? "a senhora" : "o senhor";
-  if (screen.transactionCount === 0) {
-    return `Estou vendo, ${treatment}: ${pronome} está na tela ${screen.screen} de ${screen.month}, tudo zerado por enquanto — entradas ${formatBRL(0)}, saídas ${formatBRL(0)} e saldo ${formatBRL(0)}. Abaixo de mim ficam a conexão do banco, a loja e a caderneta de fiado.`;
-  }
-  return `Estou vendo, ${treatment}: ${pronome} está na tela ${screen.screen} de ${screen.month}. Entradas ${formatBRL(screen.incomeCents)}, saídas ${formatBRL(screen.expenseCents)}, sobra ${formatBRL(screen.balanceCents)}${screen.goalCents > 0 ? ` e meta de ${formatBRL(screen.goalCents)}` : ", sem meta definida"}. São ${screen.transactionCount} lançamento(s) neste mês.`;
+  const last = screen.lastAction ? ` Última ação: ${screen.lastAction}.` : "";
+  const base =
+    screen.transactionCount === 0
+      ? `Estou vendo, ${treatment}: ${pronome} está na tela ${screen.screen} de ${screen.month}, tudo zerado por enquanto — entradas ${formatBRL(screen.incomeCents)}, saídas ${formatBRL(screen.expenseCents)}, sobra ${formatBRL(screen.balanceCents)}${screen.goalCents > 0 ? ` e meta de ${formatBRL(screen.goalCents)}` : ", sem meta definida"}.${last}`
+      : `Estou vendo, ${treatment}: ${pronome} está na tela ${screen.screen} de ${screen.month}. Entradas ${formatBRL(screen.incomeCents)}, saídas ${formatBRL(screen.expenseCents)}, sobra ${formatBRL(screen.balanceCents)}${screen.goalCents > 0 ? ` e meta de ${formatBRL(screen.goalCents)}` : ", sem meta definida"}. São ${screen.transactionCount} lançamento(s) neste mês.${last}`;
+  return /\b(outro|outros|whatsapp|instagram|facebook|tiktok)\b/.test(t)
+    ? `${base} A tela de outros apps eu só vejo no aplicativo instalado, com as permissões que ${pronome} aceitar; aqui na web eu vejo a tela do FinanceLab.`
+    : base;
+}
+
+/**
+ * Tela de OUTROS apps / sobrepor: etapa de APK instalado com
+ * permissões aceitas. Na web, honesto e curto — nunca fingir que vê
+ * nem prometer (Paulo, 28/12/2026 19:29).
+ */
+export function otherAppScreenReply(text: string, treatment: Treatment): string | null {
+  const t = normalize(text);
+  const asksOther =
+    /(sobrepor|por cima|flutuando|flutuar)/.test(t) ||
+    (/(tela|app|aplicativo)/.test(t) &&
+      /\b(outro|outros|whatsapp|instagram|facebook|tiktok|youtube)\b/.test(t));
+  if (!asksOther) return null;
+  const pronome = treatment === "madame" ? "a senhora" : "o senhor";
+  return `Aqui na web eu vejo a tela do FinanceLab e executo o que ${pronome} mandar nela, ${treatment}. Ver a tela de outros apps e ficar por cima deles entra no aplicativo instalado, com as permissões que ${pronome} aceitar — não vou fingir que já faço isso aqui.`;
 }
 
 /** Respostas de loja/fiado com números reais do FinanceLab. */
@@ -942,6 +1071,28 @@ export const LISTENING_SILENCE_MS = 2_000;
 
 export function freshListeningState(silentCycles = 0): ListeningState {
   return { heard: "", sent: false, silentCycles, lastSpeechAt: null };
+}
+
+export type ResumeCallDecision = "resume-listening" | "greet" | "none";
+
+/**
+ * Retomar sozinho ao voltar ao app (Paulo, 28/12/2026 19:29: "toda
+ * vez que saio do app tem que ligar novamente"). Se a ligação estava
+ * ligada, volta a ouvir sem toque e sem repetir a saudação inteira;
+ * voz desligada de propósito ou modo texto digitando NÃO religa por
+ * cima. Sem saudação ainda nesta sessão, saúda e entra em ligação.
+ */
+export function resumeCallDecision(state: {
+  voiceOn: boolean;
+  mode: "voz" | "texto";
+  callIntent: boolean;
+  greeted: boolean;
+  busy: boolean;
+  alreadyListening: boolean;
+}): ResumeCallDecision {
+  if (!state.voiceOn || state.mode === "texto" || !state.callIntent) return "none";
+  if (state.busy || state.alreadyListening) return "none";
+  return state.greeted ? "resume-listening" : "greet";
 }
 
 export function nextListeningAction(

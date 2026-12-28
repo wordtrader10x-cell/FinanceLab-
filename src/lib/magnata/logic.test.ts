@@ -36,7 +36,17 @@ import {
   parseLaunchCorrection,
   launchCorrectedReply,
   launchUndoneReply,
+  claimsGoalChanged,
   claimsLaunchRecorded,
+  capabilityTrapReply,
+  completeGoalClarification,
+  deniesOwnCapability,
+  goalClarificationReply,
+  goalRecordedReply,
+  parseGoalClarification,
+  otherAppScreenReply,
+  parseGoalCommand,
+  resumeCallDecision,
   treatmentRequest,
   type FinanceSummary,
   type LojaContext,
@@ -467,5 +477,108 @@ describe("MAGNATA — escuta sem interromper (Paulo, 28/12/2026)", () => {
       nextListeningAction(freshListeningState(), { type: "error", error: "not-allowed" }).action.type,
       "ask-touch",
     );
+  });
+});
+
+describe("MAGNATA — meta por ordem direta, sem mandar fazer na mão (28/12/2026 19:26)", () => {
+  it("ordens exatas viram comando com o valor certo", () => {
+    assert.deepEqual(parseGoalCommand("altera a meta para três mil"), { amountCents: 300_000 });
+    assert.deepEqual(parseGoalCommand("muda a meta de poupança para 3.000"), { amountCents: 300_000 });
+    assert.deepEqual(parseGoalCommand("coloca a meta em R$ 3.000,00"), { amountCents: 300_000 });
+    assert.deepEqual(parseGoalCommand("define a meta do mês em dois mil e quinhentos"), { amountCents: 250_000 });
+    assert.deepEqual(parseGoalCommand("ajusta a meta para 3000"), { amountCents: 300_000 });
+    // Valor antigo citado não rouba o novo.
+    assert.deepEqual(
+      parseGoalCommand("a meta atual é 1.500, altera a meta para 3.000"),
+      { amountCents: 300_000 },
+    );
+  });
+  it("meta zero é permitida, como no formulário", () => {
+    assert.deepEqual(parseGoalCommand("zera a meta"), { amountCents: 0 });
+    assert.deepEqual(parseGoalCommand("meta zero"), { amountCents: 0 });
+    assert.deepEqual(parseGoalCommand("coloca a meta em 0"), { amountCents: 0 });
+    assert.match(goalRecordedReply(0, "senhor", 400_000), /Meta zerada.*sem meta.*4\.000,00/);
+  });
+  it("pergunta sobre a meta NÃO altera nada", () => {
+    for (const q of ["qual minha meta?", "quanto falta pra meta?", "como está a meta?", "qual a meta do mês?"]) {
+      assert.equal(parseGoalCommand(q), null, q);
+      assert.equal(parseGoalClarification(q), false, q);
+    }
+    const paulo: FinanceSummary = {
+      month: "2026-12", incomeCents: 400_000, expenseCents: 0,
+      balanceCents: 400_000, goalCents: 150_000, transactionCount: 2,
+    };
+    assert.match(financeAnswer("qual minha meta?", paulo, "senhor") ?? "", /1\.500,00.*4\.000,00.*já cobre/);
+    assert.match(financeAnswer("quanto falta pra meta?", { ...paulo, balanceCents: 100_000 }, "senhor") ?? "", /faltam R\$\s500,00/);
+  });
+  it("ordem sem valor pergunta uma vez; resposta executa direto", () => {
+    assert.equal(parseGoalCommand("altera a meta"), null);
+    assert.equal(parseGoalClarification("altera a meta"), true);
+    assert.match(goalClarificationReply("senhor"), /Ainda não alterei a meta, senhor\. Para quanto\?/);
+    assert.equal(completeGoalClarification("três mil"), 300_000);
+    assert.equal(completeGoalClarification("3.000"), 300_000);
+    assert.equal(completeGoalClarification("zero"), 0);
+    assert.equal(completeGoalClarification("não sei"), null);
+  });
+  it("anúncio só depois de gravar, com sobra real: cobre ou quanto falta", () => {
+    assert.match(
+      goalRecordedReply(300_000, "senhor", 400_000),
+      /Meta alterada, senhor: R\$\s3\.000,00\. A sobra atual é R\$\s4\.000,00 e já cobre a meta\./,
+    );
+    assert.match(
+      goalRecordedReply(300_000, "senhor", 100_000),
+      /faltam R\$\s2\.000,00 para cobrir a meta/,
+    );
+    assert.match(goalRecordedReply(300_000, "senhor", 400_000, true), /sincronização ficou pendente/);
+  });
+  it("trava: 'não tenho capacidade técnica' e mandar tocar em Alterar caem", () => {
+    const defeito =
+      "Vejo na imagem que a meta ainda aparece como R$ 1.500,00, senhor. Peço desculpas pela confusão, mas não tenho a capacidade técnica de alterar a meta de poupança diretamente no painel. Por favor, toque no botão \"Alterar\" ao lado de \"Meta de poupança\" na tela para ajustar o valor para R$ 3.000,00.";
+    assert.equal(deniesOwnCapability(defeito), true);
+    assert.equal(claimsGoalChanged("Alterei a meta para R$ 3.000,00, senhor."), true);
+    assert.equal(claimsGoalChanged("Ainda não alterei a meta, senhor. Para quanto?"), false);
+    assert.match(capabilityTrapReply("senhor"), /eu faço aqui mesmo/);
+    assert.match(capabilitiesAnswer("senhor"), /alterar a meta de poupança/);
+    assert.equal(routeToBrain("altera a meta para três mil"), false);
+  });
+});
+
+describe("MAGNATA — retoma sozinho ao voltar; vê a tela do FinanceLab (28/12/2026 19:29)", () => {
+  const base = {
+    voiceOn: true, mode: "voz" as const, callIntent: true,
+    greeted: true, busy: false, alreadyListening: false,
+  };
+  it("saiu com a ligação ligada e voltou: retoma ouvindo, sem saudação de novo", () => {
+    assert.equal(resumeCallDecision(base), "resume-listening");
+    assert.equal(resumeCallDecision({ ...base, greeted: false }), "greet");
+  });
+  it("voz desligada de propósito ou modo texto: não religa por cima", () => {
+    assert.equal(resumeCallDecision({ ...base, voiceOn: false }), "none");
+    assert.equal(resumeCallDecision({ ...base, mode: "texto" }), "none");
+    assert.equal(resumeCallDecision({ ...base, callIntent: false }), "none");
+    assert.equal(resumeCallDecision({ ...base, busy: true }), "none");
+    assert.equal(resumeCallDecision({ ...base, alreadyListening: true }), "none");
+  });
+  it("responde sobre a tela com os números atuais e a última ação", () => {
+    const reply = screenAnswer("você está vendo minha tela?", {
+      screen: "orçamento de dezembro de 2026", month: "2026-12",
+      incomeCents: 400_000, expenseCents: 0, balanceCents: 400_000,
+      goalCents: 300_000, transactionCount: 2,
+      lastAction: "alterou a meta para R$ 3.000,00",
+    }, "senhor") ?? "";
+    assert.match(reply, /Estou vendo, senhor/);
+    assert.match(reply, /sobra R\$\s4\.000,00 e meta de R\$\s3\.000,00/);
+    assert.match(reply, /Última ação: alterou a meta/);
+  });
+  it("tela de outros apps na web: honesto, etapa de APK, sem fingir", () => {
+    assert.match(
+      otherAppScreenReply("você consegue ver a tela do WhatsApp?", "senhor") ?? "",
+      /aplicativo instalado.*permissões/,
+    );
+    assert.match(
+      otherAppScreenReply("fica por cima dos outros apps", "senhor") ?? "",
+      /não vou fingir/,
+    );
+    assert.equal(otherAppScreenReply("qual minha meta?", "senhor"), null);
   });
 });

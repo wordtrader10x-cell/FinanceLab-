@@ -3,7 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { defaultDateForMonth, formatBRL, type Transaction } from "@/lib/budget/model";
 import {
+  completeGoalClarification,
   completeLaunchClarification,
+  goalClarificationReply,
+  goalRecordedReply,
   freshListeningState,
   greetingAudioPath,
   launchCancelledReply,
@@ -12,6 +15,9 @@ import {
   launchDecision,
   launchRecordedReply,
   launchUndoneReply,
+  parseGoalClarification,
+  parseGoalCommand,
+  resumeCallDecision,
   parseLaunchClarification,
   parseLaunchCorrection,
   parseLaunchIntent,
@@ -41,6 +47,8 @@ type Props = {
   incomeCents: number;
   expenseCents: number;
   balanceCents: number;
+  goalCents: number;
+  transactionCount: number;
   /**
    * Grava o lançamento pelo mesmo caminho do formulário:
    * painel/saldo mudam na hora e devolve id, sobra nova real do mês
@@ -62,6 +70,14 @@ type Props = {
     id: string,
     draft: Omit<Transaction, "id">,
   ) => { balanceCents: number; synced: Promise<boolean> };
+  /**
+   * Altera a meta do mês exibido pelo mesmo caminho do formulário:
+   * painel muda na hora e devolve a sobra real + sincronização.
+   */
+  onSetGoal: (amountCents: number) => {
+    balanceCents: number;
+    synced: Promise<boolean>;
+  };
 };
 
 type Attachment = { name: string; dataUrl: string };
@@ -76,7 +92,7 @@ async function shrinkImage(file: File): Promise<Attachment> {
   return { name: file.name, dataUrl: canvas.toDataURL("image/jpeg", 0.82) };
 }
 
-export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, onRemoveLaunch }: Props) {
+export function MagnataPanel({ month, screen, incomeCents, expenseCents, balanceCents, goalCents, transactionCount, onConfirmLaunch, onUpdateLaunch, onRemoveLaunch, onSetGoal }: Props) {
   const [messages, setMessages] = useState<MagnataMessage[]>([]);
   const [treatment, setTreatment] = useState<Treatment>(() =>
     typeof window !== "undefined" && window.localStorage.getItem("magnata-treatment") === "madame"
@@ -95,6 +111,8 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
   }, []);
   // Pergunta única quando falta valor ou tipo; resposta grava direto.
   const clarificationRef = useRef<LaunchClarification | null>(null);
+  // Pergunta única quando a ordem de meta vem sem valor.
+  const goalClarificationRef = useRef(false);
   // Último lançamento gravado pelo MAGNATA nesta sessão, para
   // corrigir/desfazer falando ("errou, era entrada").
   const lastLaunchRef = useRef<{
@@ -134,6 +152,20 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
   const watchdogRef = useRef<number | undefined>(undefined);
   const silenceTimerRef = useRef<number | undefined>(undefined);
   const voiceFailureNotedRef = useRef(false);
+  // Intenção de ligação: ligada até Paulo desligar de propósito ou
+  // ir para o modo texto. Sair do app e voltar retoma sozinho
+  // (Paulo, 28/12/2026 19:29), sem tocar em botão.
+  const callIntentRef = useRef(
+    typeof window === "undefined" ||
+      window.localStorage.getItem("magnata-call-intent") !== "off",
+  );
+  const setCallIntent = useCallback((on: boolean) => {
+    callIntentRef.current = on;
+    window.localStorage.setItem("magnata-call-intent", on ? "on" : "off");
+  }, []);
+  const micDeniedRef = useRef(false);
+  // Última ação executada, para o contexto de tela de cada mensagem.
+  const lastActionRef = useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -339,7 +371,9 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
           {
             id: `voice-${Date.now()}`,
             role: "assistant",
-            content: `Não consegui ouvir agora, ${treatmentRef.current}. Toque no telefone para tentar de novo, ou fale pela caixinha de texto.`,
+            content: micDeniedRef.current
+              ? `O microfone está negado para esta página, ${treatmentRef.current}. Libere o microfone nas permissões do navegador e volte aqui, que eu retomo a ligação sozinho.`
+              : `Não consegui ouvir agora, ${treatmentRef.current}. Toque no telefone para tentar de novo, ou fale pela caixinha de texto.`,
             attachmentName: null,
             createdAt: new Date().toISOString(),
           },
@@ -353,6 +387,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
       }, LISTENING_SILENCE_MS + 50);
     };
     recognition.onstart = () => {
+      micDeniedRef.current = false;
       recognitionActiveRef.current = true;
       setListening(true);
       window.clearTimeout(watchdogRef.current);
@@ -394,6 +429,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     recognition.onerror = (event: any) => {
       if (event?.error === "not-allowed" || event?.error === "service-not-allowed") {
+        micDeniedRef.current = true;
         recognitionActiveRef.current = false;
         setListening(false);
         apply({ type: "error", error: event.error, at: Date.now() });
@@ -438,6 +474,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
         );
         greetedRef.current = true;
         setGreeted(true);
+        setCallIntent(true);
         callRef.current = true;
         setCallActive(true);
         listeningSessionRef.current = freshListeningState();
@@ -447,6 +484,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
         // Só agora saudou de verdade: entra em ligação ouvindo.
         greetedRef.current = true;
         setGreeted(true);
+        setCallIntent(true);
         callRef.current = true;
         setCallActive(true);
         setSpeaking(true);
@@ -472,7 +510,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
       // Se o navegador bloquear autoplay, o primeiro toque toca na hora.
       void audio.play().catch(fail);
     },
-    [speak, voiceOn, noteVoiceFailure],
+    [speak, voiceOn, noteVoiceFailure, setCallIntent],
   );
 
   useEffect(() => {
@@ -496,6 +534,43 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
       window.clearTimeout(timer);
       document.removeEventListener("pointerdown", onFirstTouch);
       document.removeEventListener("keydown", onFirstTouch);
+    };
+  }, [greetByVoice]);
+
+  // Voltou ao app/aba com a ligação ligada: retoma sozinho, sem
+  // toque e sem repetir a saudação (Paulo, 28/12/2026 19:29). Voz
+  // desligada de propósito ou modo texto: não religa por cima.
+  useEffect(() => {
+    const resume = () => {
+      if (document.visibilityState !== "visible") return;
+      const decision = resumeCallDecision({
+        voiceOn: window.localStorage.getItem("magnata-voice") !== "off",
+        mode: modeRef.current,
+        callIntent: callIntentRef.current,
+        greeted: greetedRef.current,
+        busy: busyRef.current,
+        alreadyListening: recognitionActiveRef.current,
+      });
+      if (decision === "none") return;
+      if (decision === "greet") {
+        greetByVoice(true);
+        return;
+      }
+      callRef.current = true;
+      setCallActive(true);
+      listeningSessionRef.current = {
+        ...freshListeningState(),
+        heard: listeningSessionRef.current.heard,
+      };
+      startListeningRef.current();
+    };
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
+    window.addEventListener("pageshow", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("pageshow", resume);
     };
   }, [greetByVoice]);
 
@@ -580,6 +655,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
       date: defaultDateForMonth(month),
     };
     const { id, balanceCents: newBalance, synced } = onConfirmLaunch(draft);
+    lastActionRef.current = `lançou ${proposalToRecord.kind === "income" ? "entrada" : "saída"} de ${formatBRL(proposalToRecord.amountCents)} em ${proposalToRecord.note}`;
     lastLaunchRef.current = { id, proposal: proposalToRecord, draft };
     const syncResult = await Promise.race([
       synced,
@@ -588,6 +664,44 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
     await finishLaunchNote(
       launchRecordedReply(proposalToRecord, treatmentRef.current, newBalance, !syncResult),
     );
+  }
+
+  /**
+   * Meta por ordem direta: grava pelo mesmo caminho do formulário,
+   * no mês exibido, e só então anuncia a meta nova com a sobra real
+   * (cobre ou quanto falta). Nunca "não tenho capacidade" nem mandar
+   * fazer na mão (Paulo, 28/12/2026 19:26). Modo texto: anúncio
+   * escrito, voz inibida, como o resto da conversa.
+   */
+  async function recordGoal(amountCents: number, userMessage: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    stopListening();
+    goalClarificationRef.current = false;
+    setAttachment(null);
+    showUserMessage(userMessage);
+    const { balanceCents: currentBalance, synced } = onSetGoal(amountCents);
+    lastActionRef.current = `alterou a meta para ${formatBRL(amountCents)}`;
+    const syncResult = await Promise.race([
+      synced,
+      new Promise<false>((resolve) => window.setTimeout(() => resolve(false), 8_000)),
+    ]);
+    await finishLaunchNote(
+      goalRecordedReply(amountCents, treatmentRef.current, currentBalance, !syncResult),
+    );
+  }
+
+  /** Ordem de meta sem valor: pergunta uma vez, curto; não altera nada. */
+  async function askGoalClarification(userMessage: string) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    stopListening();
+    goalClarificationRef.current = true;
+    setAttachment(null);
+    showUserMessage(userMessage);
+    await finishLaunchNote(goalClarificationReply(treatmentRef.current));
   }
 
   /** Confirmação da proposta de imagem/comprovante: toque ou "confirma". */
@@ -635,6 +749,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
     }
     if (correction.action === "undo") {
       const { balanceCents: newBalance, synced } = onRemoveLaunch(last.id, last.draft);
+      lastActionRef.current = `desfez o lançamento de ${formatBRL(last.proposal.amountCents)} em ${last.proposal.note}`;
       lastLaunchRef.current = null;
       const syncResult = await Promise.race([
         synced,
@@ -664,6 +779,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
     };
     const draft = { ...last.draft, kind: corrected.kind, categoryId: corrected.categoryId, note: corrected.note };
     const { balanceCents: newBalance, synced } = onUpdateLaunch(last.id, draft, last.draft);
+    lastActionRef.current = `corrigiu o lançamento para ${corrected.kind === "income" ? "entrada" : "saída"} de ${formatBRL(corrected.amountCents)}`;
     lastLaunchRef.current = { id: last.id, proposal: corrected, draft };
     const syncResult = await Promise.race([
       synced,
@@ -716,6 +832,39 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
       }
       if (decision === "cancel") {
         await cancelProposal(message);
+        return;
+      }
+    }
+    if (message) {
+      // Meta por ordem direta (voz ou texto, mesmo com print anexado):
+      // executa aqui no painel, nunca vai ao cérebro dizer que não pode.
+      if (goalClarificationRef.current && !parseGoalCommand(message)) {
+        if (launchDecision(message) === "cancel") {
+          goalClarificationRef.current = false;
+          busyRef.current = true;
+          setBusy(true);
+          stopListening();
+          setAttachment(null);
+          showUserMessage(message);
+          await finishLaunchNote(
+            `Cancelado, ${treatmentRef.current}. Não alterei a meta.`,
+          );
+          return;
+        }
+        const amountCents = completeGoalClarification(message);
+        if (amountCents !== null) {
+          await recordGoal(amountCents, message);
+          return;
+        }
+        goalClarificationRef.current = false;
+      }
+      const goalCommand = parseGoalCommand(message);
+      if (goalCommand) {
+        await recordGoal(goalCommand.amountCents, message);
+        return;
+      }
+      if (parseGoalClarification(message)) {
+        await askGoalClarification(message);
         return;
       }
     }
@@ -788,6 +937,18 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
           month,
           hour: new Date().getHours(),
           screen: screen ?? "orçamento do mês",
+          // Tela atual do FinanceLab, fresca a cada mensagem: valores
+          // do painel exibido + última ação executada.
+          screenContext: {
+            screen: screen ?? "orçamento do mês",
+            month,
+            incomeCents,
+            expenseCents,
+            balanceCents,
+            goalCents,
+            transactionCount,
+            lastAction: lastActionRef.current,
+          },
           attachmentName: sentAttachment?.name,
           attachmentDataUrl: sentAttachment?.dataUrl,
         },
@@ -822,6 +983,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
 
   /** Caixinha de texto: inibe a voz (para de ouvir e de falar). */
   function inhibitVoiceForText() {
+    setCallIntent(false);
     modeRef.current = "texto";
     setMode("texto");
     callRef.current = false;
@@ -837,6 +999,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
     // mesmo se estava desligada (defeito do A06: toque em silêncio).
     window.localStorage.setItem("magnata-voice", "on");
     setVoiceOn(true);
+    setCallIntent(true);
     modeRef.current = "voz";
     setMode("voz");
     listeningSessionRef.current = freshListeningState();
@@ -851,6 +1014,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
   }
 
   function endCall() {
+    setCallIntent(false);
     callRef.current = false;
     setCallActive(false);
     listeningSessionRef.current = freshListeningState();
@@ -938,6 +1102,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
             onClick={() => {
               if (voiceOn) {
                 stopSpeaking();
+                setCallIntent(false);
                 window.localStorage.setItem("magnata-voice", "off");
                 setVoiceOn(false);
               } else {
@@ -945,6 +1110,7 @@ export function MagnataPanel({ month, screen, onConfirmLaunch, onUpdateLaunch, o
                 // pergunta falada volta falando (Paulo, 28/12 15:13).
                 window.localStorage.setItem("magnata-voice", "on");
                 setVoiceOn(true);
+                setCallIntent(true);
                 modeRef.current = "voz";
                 setMode("voz");
                 callRef.current = true;

@@ -5,7 +5,11 @@ import { getSql } from "@/lib/db";
 import { formatBRL } from "@/lib/budget/model";
 import {
   capabilitiesAnswer,
+  capabilityTrapReply,
+  claimsGoalChanged,
   claimsLaunchRecorded,
+  deniesOwnCapability,
+  goalClarificationReply,
   financeAnswer,
   greetingForHour,
   isCapabilityQuestion,
@@ -18,10 +22,13 @@ import {
   lojaAnswer,
   memoryAnswer,
   normalize,
+  otherAppScreenReply,
   sanitizeHistory,
   splitTtsText,
   ttsRequestBody,
   TTS_MIME_TYPE,
+  parseGoalClarification,
+  parseGoalCommand,
   parseLaunchIntent,
   proactiveAlert,
   screenAnswer,
@@ -71,6 +78,20 @@ const chatSchema = z.object({
   attachmentName: z.string().max(200).optional(),
   // O que está visível na tela do usuário: o MAGNATA enxerga sem print.
   screen: z.string().max(80).optional(),
+  // Tela atual do FinanceLab, mandada fresca pelo painel a cada
+  // mensagem (mês exibido, valores, meta, lançamentos, última ação).
+  screenContext: z
+    .object({
+      screen: z.string().max(80),
+      month: monthSchema,
+      incomeCents: z.number().int(),
+      expenseCents: z.number().int(),
+      balanceCents: z.number().int(),
+      goalCents: z.number().int().min(0),
+      transactionCount: z.number().int().min(0),
+      lastAction: z.string().max(200).nullable().optional(),
+    })
+    .optional(),
   // Foto/print em data URL, já reduzida no aparelho. Não é guardada no banco.
   attachmentDataUrl: z
     .string()
@@ -257,14 +278,16 @@ async function askBrain(params: {
     "Você é o MAGNATA, assistente do FinanceLab, mordomo calmo e direto. Responda em português brasileiro, curto (1 a 3 frases), chamando o usuário de " + treatment + ".",
     "Números do dinheiro vêm SÓ deste resumo calculado pelo FinanceLab; nunca invente valor:",
     `Mês ${summary.month}: entradas ${formatBRL(summary.incomeCents)}, saídas ${formatBRL(summary.expenseCents)}, saldo ${formatBRL(summary.balanceCents)}, meta ${formatBRL(summary.goalCents)}, ${summary.transactionCount} lançamento(s).`,
-    "Você NÃO grava lançamento e NUNCA pode dizer que lançou, registrou ou gravou: ordem explícita com tipo e valor o FinanceLab grava direto no painel e só ele anuncia o lançamento feito, sem pedir confirmação. Se faltar tipo ou valor, pergunte uma vez, curto. Nunca confunda entrada com saída.",
+    "Você NÃO grava lançamento nem altera a meta e NUNCA pode dizer que lançou, registrou, gravou ou alterou a meta: ordem explícita com tipo e valor o FinanceLab grava direto no painel e só ele anuncia o feito, sem pedir confirmação; o mesmo vale para alterar a meta de poupança para o valor mandado, corrigir e desfazer lançamento. NUNCA diga que não tem capacidade técnica de lançar, corrigir/desfazer ou alterar a meta, e nunca mande o usuário fazer na mão ou tocar em botão: isso você executa por ordem dele. Se faltar tipo ou valor, pergunte uma vez, curto. Nunca confunda entrada com saída.",
     "Se houver imagem, DESCREVA primeiro o que você vê nela (objetos, texto, valores), de verdade, sem fingir. Se for comprovante/boleto, leia valor e descrição e proponha o lançamento pedindo confirmação; se não der para ler, diga que não conseguiu ler.",
     "Memória persistente: o histórico abaixo é a conversa real com este cliente. Retome de onde pararam, lembre os últimos passos e não peça para repetir o que já foi dito.",
     "Responda qualquer dúvida do cliente, não só finanças, como assistente pessoal financeiro.",
     "Responda a pergunta que foi feita. Não despeje os números do mês se o cliente não perguntou por eles; use os números só quando forem o assunto.",
-    "Capacidades reais de hoje (não invente função): conversa por voz em ligação; entradas, saídas, sobra e meta com números reais; lançar entrada/gasto por voz ou texto na hora em que o usuário mandar, sem pedir confirmação; ler e descrever imagem/comprovante anexado; loja com QR Code/código de barras, estoque, venda com baixa e QR Pix na chave do usuário; caderneta de fiado com cobrança educada no WhatsApp e Pix direto na chave do usuário, sem segurar dinheiro; memória da conversa retomando de onde pararam. Open Finance está chegando e ainda não está ligado nesta conta: nunca finja conexão bancária. Voar por cima de outros apps é só no aplicativo instalado com permissões aceitas; na web, você fica dentro do FinanceLab.",
+    "Capacidades reais de hoje (não invente função): conversa por voz em ligação; entradas, saídas, sobra e meta com números reais; lançar entrada/gasto por voz ou texto na hora em que o usuário mandar, sem pedir confirmação; corrigir ou desfazer o último lançamento falando; alterar a meta de poupança para o valor mandado, na hora; ler e descrever imagem/comprovante anexado; loja com QR Code/código de barras, estoque, venda com baixa e QR Pix na chave do usuário; caderneta de fiado com cobrança educada no WhatsApp e Pix direto na chave do usuário, sem segurar dinheiro; memória da conversa retomando de onde pararam. Open Finance está chegando e ainda não está ligado nesta conta: nunca finja conexão bancária. Voar por cima de outros apps é só no aplicativo instalado com permissões aceitas; na web, você fica dentro do FinanceLab.",
     "Não prometa ganho, não dê conselho de investimento como certeza, não peça senha nem chave.",
-    screen ? `Tela visível do usuário: ${screen.screen}, mês ${screen.month}. Você enxerga essa tela; responda sobre ela sem pedir print.` : "",
+    screen
+      ? `Tela visível do usuário AGORA: ${screen.screen}, mês ${screen.month}, entradas ${formatBRL(screen.incomeCents)}, saídas ${formatBRL(screen.expenseCents)}, sobra ${formatBRL(screen.balanceCents)}, meta ${formatBRL(screen.goalCents)}, ${screen.transactionCount} lançamento(s)${screen.lastAction ? `, última ação: ${screen.lastAction}` : ""}. Você enxerga a tela do FinanceLab em tempo real com esses números; nunca diga que não vê a tela do próprio FinanceLab nem peça print dela. Tela de outros apps/sobrepor é só no aplicativo instalado com permissões aceitas; na web, diga isso com honestidade, sem fingir.`
+      : "",
     loja ? `Loja/fiado reais: ${loja.productCount} produto(s), ${formatBRL(loja.openFiadoCents)} a receber, vendas de hoje ${formatBRL(loja.soldTodayCents)}.` : "",
     "Nunca mencione chave, servidor, modelo ou configuração interna para o cliente.",
   ].join("\n");
@@ -320,7 +343,9 @@ export const magnataChat = createServerFn({ method: "POST" })
     let treatment = await readTreatment(userId);
     const summary = await financeSummary(userId, data.month);
     const loja = await lojaContext(userId);
-    const screen: ScreenContext = {
+    // Contexto de tela fresco do painel (o que Paulo está vendo);
+    // sem ele, cai para o resumo do banco do mês pedido.
+    const screen: ScreenContext = data.screenContext ?? {
       screen: data.screen?.trim() || "orçamento do mês",
       month: data.month,
       incomeCents: summary.incomeCents,
@@ -368,6 +393,17 @@ export const magnataChat = createServerFn({ method: "POST" })
       }
     }
 
+    if (!reply && parseGoalClarification(data.message)) {
+      // Ordem de meta sem valor: pergunta uma vez, curto, sem alterar.
+      reply = goalClarificationReply(treatment);
+    }
+    if (!reply && parseGoalCommand(data.message)) {
+      // Ordem de meta com valor normalmente é executada direto pelo
+      // painel antes de chegar aqui; se chegar, honesto: ainda não
+      // alterou, e nunca "não tenho capacidade" (Paulo, 28/12 19:26).
+      reply = `Ainda não alterei a meta, ${treatment}. Repete a ordem aqui na conversa — por exemplo, "altera a meta para três mil" — que eu altero na hora e anuncio a sobra.`;
+    }
+
     if (!reply) {
       proposal = parseLaunchIntent(data.message);
       if (proposal) {
@@ -407,6 +443,7 @@ export const magnataChat = createServerFn({ method: "POST" })
           loja,
         })) ?? capabilitiesAnswer(treatment);
     }
+    if (!reply) reply = otherAppScreenReply(data.message, treatment);
     if (!reply) reply = screenAnswer(data.message, screen, treatment);
     if (!reply) reply = lojaAnswer(data.message, loja, treatment);
     if (!reply && /(aviso|novidade|algo (errado|importante)|me avisa)/.test(normalize(data.message))) {
@@ -449,6 +486,13 @@ export const magnataChat = createServerFn({ method: "POST" })
       reply = proposal
         ? launchProposalReply(proposal, treatment)
         : launchNothingPendingReply(treatment);
+    }
+    // Trava anti-"não tenho capacidade" e anti-fachada de meta
+    // (Paulo, 28/12/2026 19:26): lançar, corrigir/desfazer e alterar
+    // a meta ele FAZ por ordem; este chat não grava meta, então
+    // nenhuma resposta daqui pode afirmar que alterou.
+    if (deniesOwnCapability(reply) || claimsGoalChanged(reply)) {
+      reply = capabilityTrapReply(treatment);
     }
 
     const assistantMessage = await appendMessage(userId, "assistant", reply);
