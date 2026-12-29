@@ -462,6 +462,12 @@ public class MagnataOverlayService extends Service {
                 }
                 JSONObject json = new JSONObject(sb.toString());
                 String reply = json.optString("reply", "");
+                String transcript = json.optString("transcript", "");
+                String screenCommand = screenCommandOf(transcript);
+                if (screenCommand != null) {
+                    main.post(() -> runScreenCommand(screenCommand));
+                    return;
+                }
                 JSONArray audios = json.optJSONArray("audiosBase64");
                 boolean voiceFailed = json.optBoolean("voiceFailed", true);
                 main.post(() -> speakReply(reply, audios, voiceFailed));
@@ -472,6 +478,32 @@ public class MagnataOverlayService extends Service {
                 });
             }
         }).start();
+    }
+
+    private String screenCommandOf(String transcript) {
+        if (transcript == null) return null;
+        String t = transcript.toLowerCase(Locale.ROOT);
+        if (t.matches(".*\\b(volta|voltar)\\b.*")) return "voltar";
+        if (t.contains("tela inicial") || t.matches(".*\\b(inicio|início|home)\\b.*")) return "inicio";
+        if (t.contains("recente")) return "recentes";
+        if (t.contains("notifica")) return "notificacoes";
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("(?:toca|tocar|clica|clicar|aperte|aperta)(?:\\s+em|\\s+no|\\s+na)?\\s+(.+)")
+            .matcher(t);
+        if (m.find()) return "tocar:" + m.group(1).trim();
+        return null;
+    }
+
+    private void runScreenCommand(String command) {
+        MagnataAccessibilityService service = MagnataAccessibilityService.instance;
+        if (service == null) {
+            speaking = true;
+            speakNative("Para controlar a tela, senhor, preciso do MAGNATA vendo a tela ligado na acessibilidade do FinanceLab.");
+            return;
+        }
+        boolean done = service.runCommand(command);
+        speaking = true;
+        speakNative(done ? "Pronto, senhor." : "Não consegui executar isso na tela agora, senhor.");
     }
 
     private void speakReply(String reply, JSONArray audios, boolean voiceFailed) {

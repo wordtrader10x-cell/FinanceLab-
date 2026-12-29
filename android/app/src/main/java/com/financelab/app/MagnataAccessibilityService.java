@@ -76,6 +76,59 @@ public class MagnataAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * Controle de tela de verdade (Paulo, 29/12/2026: "nada do que
+     * pede para controlar a tela funciona"). Executa e devolve se
+     * executou — nunca finge. Sem serviço ligado, devolve false e
+     * quem chamou diz honestamente o que falta.
+     */
+    public boolean runCommand(String command) {
+        try {
+            switch (command) {
+                case "voltar": return performGlobalAction(GLOBAL_ACTION_BACK);
+                case "inicio": return performGlobalAction(GLOBAL_ACTION_HOME);
+                case "recentes": return performGlobalAction(GLOBAL_ACTION_RECENTS);
+                case "notificacoes": return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+                default:
+                    if (command.startsWith("tocar:")) {
+                        return clickByText(command.substring(6).trim());
+                    }
+                    return false;
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean clickByText(String wanted) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null || wanted.isEmpty()) return false;
+        String needle = wanted.toLowerCase(java.util.Locale.ROOT);
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited < 600) {
+            AccessibilityNodeInfo node = queue.poll();
+            visited++;
+            CharSequence text = node.getText();
+            CharSequence desc = node.getContentDescription();
+            String label = ((text == null ? "" : text.toString()) + " "
+                + (desc == null ? "" : desc.toString())).toLowerCase(java.util.Locale.ROOT);
+            if (label.contains(needle)) {
+                AccessibilityNodeInfo target = node;
+                while (target != null && !target.isClickable()) target = target.getParent();
+                if (target != null) {
+                    return target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                }
+            }
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return false;
+    }
+
     @Override
     public void onInterrupt() {}
 }
