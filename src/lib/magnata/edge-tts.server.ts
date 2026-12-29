@@ -281,7 +281,7 @@ function escapeXml(text: string): string {
  * Lança erro curto ("edge-tts-...") em qualquer falha — quem chama
  * decide a reserva e avisa, nunca finge que falou.
  */
-export async function synthesizeEdgeTts(text: string): Promise<Buffer> {
+export async function synthesizeEdgeTts(text: string, timeoutMs = 8_000): Promise<Buffer> {
   const voice = process.env.MAGNATA_EDGE_VOICE?.trim() || EDGE_TTS_VOICE;
   const connectionId = crypto.randomUUID().replace(/-/g, "");
   const path =
@@ -302,7 +302,7 @@ export async function synthesizeEdgeTts(text: string): Promise<Buffer> {
       if (error) reject(error);
       else resolve(audio ?? Buffer.alloc(0));
     };
-    const timer = setTimeout(() => finish(new Error("edge-tts-timeout")), 25_000);
+    const timer = setTimeout(() => finish(new Error("edge-tts-timeout")), timeoutMs);
     socket.on("error", () => finish(new Error("edge-tts-rede")));
     socket.on("close", () => {
       if (!settled) {

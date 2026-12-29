@@ -357,13 +357,21 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       Promise.race([
         magnataSpeak({ data: { text } }),
         new Promise<never>((_, reject) =>
-          window.setTimeout(() => reject(new Error("voz-tempo-esgotado")), 20_000),
+          window.setTimeout(() => reject(new Error("voz-tempo-esgotado")), 25_000),
         ),
       ])
         .then((result) => {
           if (result.voiceFailed || result.audiosBase64.length === 0) {
+            noteDiag({ error: `voz: ${result.voiceError ?? "sem áudio"}` });
             fail();
             return;
+          }
+          if (result.voiceFallback) {
+            // Reserva nunca entra calada: avisa 1x e segue falando.
+            noteVoiceFailure(
+              `Minha voz principal falhou agora, ${treatmentRef.current}. Vou responder com a voz reserva até ela voltar.`,
+            );
+            noteDiag({ error: `voz reserva (principal: ${result.voiceError ?? "falhou"})` });
           }
           let chunkFailed = false;
           const playChunk = (index: number) => {
@@ -376,11 +384,11 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
               `data:${result.mimeType};base64,${result.audiosBase64[index]}`,
               () => playChunk(index + 1),
               () => {
+                // Áudio gerado mas não tocou (autoplay/formato no
+                // WebView): reserva do aparelho fala, nunca só texto.
                 chunkFailed = true;
-                noteVoiceFailure(
-                  `Minha voz falhou no meio, ${treatmentRef.current}. O restante ficou escrito aqui na tela.`,
-                );
-                after?.();
+                noteDiag({ error: "voz: áudio não tocou no aparelho" });
+                fail();
               },
               result.voiceRate ?? MAGNATA_VOICE_RATE,
             );
@@ -389,7 +397,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         })
         .catch(fail);
     },
-    [voiceOn, playAudio, noteVoiceFailure],
+    [voiceOn, playAudio, noteVoiceFailure, noteDiag],
   );
 
   const stopListening = useCallback(() => {

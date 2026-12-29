@@ -979,36 +979,75 @@ export async function speakMagnataText(
   mimeType: string;
   voiceFailed: boolean;
   voiceRate: number;
+  voiceFallback?: boolean;
+  voiceError?: string;
 }> {
   const fail = (reason: string) => {
     console.error(`[magnata-voz] falha ao gerar voz da resposta: ${reason}`);
-    return { audiosBase64: [], mimeType: TTS_MIME_TYPE, voiceFailed: true, voiceRate: 1.2 };
+    return { audiosBase64: [], mimeType: TTS_MIME_TYPE, voiceFailed: true, voiceRate: 1.2, voiceError: reason };
   };
   const clean = cleanTtsText(text);
   if (!clean) return fail("texto vazio após limpeza");
-  // v24 (Paulo, manhã 29/12: voz robótica entrou no meio e depois
-  // voltou a normal): a voz aprovada falhava UMA vez e caía calada
-  // na reserva em inglês (robótica). Agora: até 3 tentativas na voz
-  // aprovada; se falhar de verdade, voiceFailed e o app avisa e usa
-  // a reserva do aparelho COM aviso. Robótica calada, nunca.
+  // v25 (Paulo, 29/12: saudação fala, conversa só texto — regressão
+  // da v24): a v24 tirou a reserva do servidor e tentava a voz
+  // aprovada 3x com timeout de 25s cada (até 75s), mas o painel
+  // desiste em 20s e caía pra texto. Agora: voz aprovada com
+  // timeout curto (8s, 2 tentativas) e, se ela estiver fora do ar,
+  // reserva do servidor COM aviso no app (voiceFallback) — falar
+  // com voz reserva avisada é melhor que responder só por texto.
   const { synthesizeEdgeTts, EDGE_TTS_MIME_TYPE } = await import(
     "@/lib/magnata/edge-tts.server"
   );
   let lastReason = "desconhecido";
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const audiosBase64: string[] = [];
       for (const chunk of splitTtsText(clean, 700)) {
-        const mp3 = await synthesizeEdgeTts(chunk);
+        const mp3 = await synthesizeEdgeTts(chunk, 8_000);
         if (mp3.length === 0) throw new Error("edge-tts-sem-audio");
         audiosBase64.push(mp3.toString("base64"));
       }
       return { audiosBase64, mimeType: EDGE_TTS_MIME_TYPE, voiceFailed: false, voiceRate: 1 };
     } catch (error) {
       lastReason = error instanceof Error ? error.message : "desconhecido";
-      console.error(`[magnata-voz] voz aprovada falhou (tentativa ${attempt + 1}/3): ${lastReason}`);
-      if (attempt < 2) await new Promise((r) => setTimeout(r, 600 * (attempt + 1)));
+      console.error(`[magnata-voz] voz aprovada falhou (tentativa ${attempt + 1}/2): ${lastReason}`);
+      if (attempt < 1) await new Promise((r) => setTimeout(r, 500));
     }
   }
-  return fail(`voz aprovada falhou 3 vezes: ${lastReason}`);
+  // Reserva do servidor (Orpheus, WAV <=200 caracteres por pedaço):
+  // só quando a voz aprovada está fora, e o app avisa uma vez.
+  const apiKey = process.env.MAGNATA_API_KEY?.trim();
+  if (!apiKey) return fail(`voz aprovada falhou: ${lastReason}; sem chave para reserva`);
+  try {
+    const audiosBase64: string[] = [];
+    for (const chunk of splitTtsText(clean, 190)) {
+      const response = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+        method: "POST",
+        headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "canopylabs/orpheus-v1-english",
+          voice: "troy",
+          input: chunk,
+          response_format: "wav",
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error(`reserva-http-${response.status}`);
+      const wav = Buffer.from(await response.arrayBuffer());
+      if (wav.length === 0) throw new Error("reserva-sem-audio");
+      audiosBase64.push(wav.toString("base64"));
+    }
+    console.error(`[magnata-voz] usando reserva do servidor (voz aprovada: ${lastReason})`);
+    return {
+      audiosBase64,
+      mimeType: TTS_MIME_TYPE,
+      voiceFailed: false,
+      voiceRate: 1.2,
+      voiceFallback: true,
+      voiceError: lastReason,
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "desconhecido";
+    return fail(`voz aprovada: ${lastReason}; reserva: ${reason}`);
+  }
 }
