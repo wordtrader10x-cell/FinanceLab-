@@ -7,6 +7,16 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
+    // FinanceLab na frente: o painel é o dono do microfone e o
+    // rosto flutuante não grava junto (v20).
+    static volatile boolean foreground = false;
+
+    @Override
+    public void onResume() {
+        foreground = true;
+        super.onResume();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(MagnataNativePlugin.class);
@@ -26,6 +36,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onPause() {
+        foreground = false;
         CookieManager.getInstance().flush();
         super.onPause();
     }

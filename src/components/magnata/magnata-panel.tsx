@@ -144,7 +144,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   const [diag, setDiag] = useState<{ heard: string; command: string; action: string; error: string }>({
     heard: "",
     command: "",
-    action: "",
+    action: "aguardando",
     error: "",
   });
   const noteDiag = useCallback(
@@ -418,6 +418,14 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         noteDiag({ heard: action.transcript });
         void sendRef.current(action.transcript);
       } else if (action.type === "restart") {
+        // Diagnóstico nunca fica calado (v20): silêncio/erro mostra
+        // o estado e o erro exato, em vez de parecer que não escuta.
+        noteDiag({
+          action: lastListenErrorRef.current
+            ? `escuta falhou (${lastListenErrorRef.current}), ouvindo de novo`
+            : "silêncio, ouvindo de novo",
+          error: lastListenErrorRef.current ?? "",
+        });
         if (callRef.current && modeRef.current === "voz" && !busyRef.current)
           window.setTimeout(() => startListeningRef.current(), 400);
       } else if (action.type === "ask-touch") {
@@ -610,6 +618,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
             recognitionActiveRef.current = false;
             setListening(false);
             window.clearTimeout(watchdogRef.current);
+            noteDiag({ action: "transcrevendo o que ouvi…", error: "" });
             // Servidor transcreve a fala gravada no app.
             void magnataTranscribe({ data: { audioBase64: event.audioBase64 } })
               .then((heard) => {
@@ -619,6 +628,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
                   apply({ type: "error", error: heard.error, at: Date.now() });
                   return;
                 }
+                lastListenErrorRef.current = null;
                 lowConfidenceRef.current = Boolean(heard.lowConfidence);
                 const transcript = merge(heard.transcript.trim());
                 if (!transcript) {
@@ -663,18 +673,24 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     }
     recognitionActiveRef.current = true;
     setListening(true);
+    noteDiag({ action: "ouvindo…", error: "" });
     window.clearTimeout(watchdogRef.current);
     watchdogRef.current = window.setTimeout(() => {
       if (!listeningSessionRef.current.heard.trim() && recognitionActiveRef.current) {
         recognitionActiveRef.current = false;
         setListening(false);
+        lastListenErrorRef.current = "escuta-sem-resposta";
+        noteDiag({ action: "escuta sem resposta, reiniciando", error: "escuta-sem-resposta" });
         stopCurrent();
         apply({ type: "end", at: Date.now() });
       }
-    }, 35_000);
-    void magnataNative.startListening().catch(() => {
+    }, 16_000);
+    void magnataNative.startListening().catch((error: unknown) => {
       recognitionActiveRef.current = false;
       setListening(false);
+      lastListenErrorRef.current =
+        error instanceof Error ? error.message : "startListening-falhou";
+      noteDiag({ action: "escuta não ligou, tentando de novo", error: lastListenErrorRef.current });
       apply({ type: "end", at: Date.now() });
     });
   }, []);
@@ -1642,7 +1658,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
           </Button>
         </form>
 
-        {diag.heard || diag.command || diag.action || diag.error ? (
+        {true ? (
           <p className="text-[11px] text-muted" aria-live="polite">
             Diagnóstico: ouvi “{diag.heard || "—"}” · comando {diag.command || "—"} · ação{" "}
             {diag.action || "—"} · erro {diag.error || "nenhum"}

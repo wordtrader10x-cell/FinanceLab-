@@ -23,19 +23,62 @@ final class MagnataRecorder {
     }
 
     private static final int SAMPLE_RATE = 16000;
+
+    // Um dono do microfone por vez (v20, regressão do v19): o loop
+    // infinito de silêncio do rosto flutuante segurava o microfone
+    // e o painel gravava silêncio sem erro nenhum — "todas as
+    // permissões ligadas e não escuta nem executa". Painel (dentro
+    // do app) tem prioridade e toma o microfone do voando; voando
+    // nunca toma do painel.
+    private static MagnataRecorder currentOwner;
+    private static volatile long panelActiveAt = 0;
+
+    private final String owner;
     private volatile boolean cancelled = false;
     private Thread thread;
     private AudioRecord record;
 
-    synchronized boolean isRecording() {
-        return thread != null && thread.isAlive();
+    MagnataRecorder(String owner) {
+        this.owner = owner;
     }
 
-    synchronized void start(Callback callback) {
-        if (isRecording()) return;
-        cancelled = false;
-        thread = new Thread(() -> run(callback), "magnata-recorder");
-        thread.start();
+    static boolean panelRecentlyActive() {
+        return System.currentTimeMillis() - panelActiveAt < 90_000;
+    }
+
+    synchronized boolean isRecording() {
+        return thread != null && thread.isAlive() && !cancelled;
+    }
+
+    void start(Callback callback) {
+        Thread previous;
+        synchronized (MagnataRecorder.class) {
+            if ("painel".equals(owner)) panelActiveAt = System.currentTimeMillis();
+            if (currentOwner != null && currentOwner != this && currentOwner.isRecording()) {
+                if (!"painel".equals(owner)) {
+                    // Voando não rouba o microfone do painel.
+                    callback.onError("microfone-ocupado-painel");
+                    return;
+                }
+                currentOwner.cancel();
+            }
+            currentOwner = this;
+        }
+        synchronized (this) {
+            if (isRecording()) return;
+            previous = thread;
+            cancelled = false;
+            // Reinício logo após cancelar (enviar -> falar -> ouvir):
+            // antes, start() com a thread antiga ainda morrendo era
+            // ignorado em silêncio e a escuta nunca voltava.
+            thread = new Thread(() -> {
+                if (previous != null && previous.isAlive()) {
+                    try { previous.join(1500); } catch (Exception ignored) {}
+                }
+                run(callback);
+            }, "magnata-recorder-" + owner);
+            thread.start();
+        }
     }
 
     synchronized void cancel() {
@@ -94,6 +137,7 @@ final class MagnataRecorder {
         // fixo cortava fala baixa e aceitava ruído como voz.
         double noiseFloor = 0;
         int noiseSamples = 0;
+        double maxRms = 0;
         try {
             audio.startRecording();
             if (audio.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
@@ -115,6 +159,7 @@ final class MagnataRecorder {
                     sum += (double) sample * sample;
                 }
                 double rms = samples > 0 ? Math.sqrt(sum / samples) : 0;
+                if (rms > maxRms) maxRms = rms;
                 long now = System.currentTimeMillis();
                 if (!heardVoice && now - startedAt <= 500) {
                     noiseFloor = (noiseFloor * noiseSamples + rms) / (noiseSamples + 1);
@@ -140,6 +185,12 @@ final class MagnataRecorder {
             record = null;
         }
         if (cancelled) return;
+        if (maxRms < 1.0) {
+            // Áudio todo zerado: outro dono segurando o microfone ou
+            // microfone mudo. Erro exato, nunca silêncio fingido.
+            callback.onError("microfone-mudo");
+            return;
+        }
         if (!heardVoice || pcm.size() < SAMPLE_RATE) {
             callback.onSilence();
             return;

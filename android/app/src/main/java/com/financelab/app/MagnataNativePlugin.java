@@ -51,7 +51,7 @@ import java.util.List;
 public class MagnataNativePlugin extends Plugin {
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final MagnataRecorder recorder = new MagnataRecorder();
+    private final MagnataRecorder recorder = new MagnataRecorder("painel");
     private TextToSpeech tts;
     private boolean ttsReady = false;
 
@@ -291,8 +291,9 @@ public class MagnataNativePlugin extends Plugin {
     public void startListening(PluginCall call) {
         main.post(() -> {
             if (recorder.isRecording()) {
-                call.resolve();
-                return;
+                // Reinício limpo: resolver calado com uma gravação
+                // velha/presa deixava o painel "ouvindo" sem ouvir.
+                recorder.cancel();
             }
             if (!granted(Manifest.permission.RECORD_AUDIO)) {
                 // Diálogo do Android na hora, sem mandar caçar linha

@@ -81,7 +81,7 @@ public class MagnataOverlayService extends Service {
     private String cookie;
     private boolean callActive = false;
     private boolean speaking = false;
-    private final MagnataRecorder recorder = new MagnataRecorder();
+    private final MagnataRecorder recorder = new MagnataRecorder("voando");
     private TextToSpeech tts;
     private MediaPlayer player;
     private int silenceCycles = 0;
@@ -277,6 +277,13 @@ public class MagnataOverlayService extends Service {
 
     private void listen() {
         if (!callActive || speaking || recorder.isRecording()) return;
+        // Dentro do FinanceLab quem ouve é o painel (v20): o voando
+        // gravando junto segurava o microfone e o painel não ouvia
+        // nada, sem erro. Espera o app sair da frente.
+        if (MainActivity.foreground || MagnataRecorder.panelRecentlyActive()) {
+            main.postDelayed(() -> listen(), 2000);
+            return;
+        }
         // Grava no app, servidor transcreve (SpeechRecognizer do
         // A06 devolvia erro 9 com microfone aceito, 29/12/2026).
         recorder.start(new MagnataRecorder.Callback() {
@@ -298,7 +305,8 @@ public class MagnataOverlayService extends Service {
                 MagnataPhoneControl.noteDiagnostic(
                     MagnataOverlayService.this, "last_error", "escuta-" + code);
                 if (!callActive || speaking) return;
-                main.postDelayed(() -> listen(), 1500);
+                long wait = code != null && code.startsWith("microfone-") ? 5000 : 1500;
+                main.postDelayed(() -> listen(), wait);
             }
         });
     }
