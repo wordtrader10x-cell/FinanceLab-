@@ -7,6 +7,12 @@ import {
   capabilitiesAnswer,
   capabilityTrapReply,
   claimsGoalChanged,
+  claimsPanelAction,
+  correctTranscript,
+  inventedMoneyCents,
+  parseLaunchAmountCents,
+  parsePanelCommand,
+  phoneScreenAnswer,
   claimsLaunchRecorded,
   deniesOwnCapability,
   goalClarificationReply,
@@ -285,6 +291,8 @@ async function askBrain(params: {
     "Memória persistente: o histórico abaixo é a conversa real com este cliente. Retome de onde pararam, lembre os últimos passos e não peça para repetir o que já foi dito.",
     "Responda qualquer dúvida do cliente, não só finanças, como assistente pessoal financeiro.",
     "Responda a pergunta que foi feita. Não despeje os números do mês se o cliente não perguntou por eles; use os números só quando forem o assunto.",
+    "REGRA DO PAULO: tudo que ele faz manualmente no celular, você faz por ele por comando de voz na chamada online, em tempo real — assistente pessoal que EXECUTA, não só conversa. Comando de controle (despertador, abrir app, voltar, tocar, rolar, menu de ferramentas) o aparelho executa antes de você; nunca diga que não pode executar o que ele mandou.",
+    "PRECISÃO (Paulo, 29/12/2026: nada de delirar): responda só o que foi perguntado, com os dados reais acima. Nunca invente número, lançamento, produto, pessoa ou ação. Você NÃO abre câmera, QR Code, tela nem aplicativo: comando de painel o FinanceLab executa antes de você; se o cliente pedir uma ação e ela chegou até você, diga honestamente que ainda não executou e peça para repetir a ordem curta. Se a frase do cliente estiver confusa ou incompleta, pergunte curto o que ele quis dizer — nunca adivinhe valor nem tipo (entrada/saída).",
     "Capacidades reais de hoje (não invente função): conversa por voz em ligação; entradas, saídas, sobra e meta com números reais; lançar entrada/gasto por voz ou texto na hora em que o usuário mandar, sem pedir confirmação; corrigir ou desfazer o último lançamento falando; alterar a meta de poupança para o valor mandado, na hora; ler e descrever imagem/comprovante anexado; loja com QR Code/código de barras, estoque, venda com baixa e QR Pix na chave do usuário; caderneta de fiado com cobrança educada no WhatsApp e Pix direto na chave do usuário, sem segurar dinheiro; memória da conversa retomando de onde pararam. Open Finance está chegando e ainda não está ligado nesta conta: nunca finja conexão bancária. Voar por cima de outros apps é só no aplicativo instalado com permissões aceitas; na web, você fica dentro do FinanceLab.",
     "Não prometa ganho, não dê conselho de investimento como certeza, não peça senha nem chave.",
     screen
@@ -307,7 +315,7 @@ async function askBrain(params: {
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model,
-        temperature: 0.4,
+        temperature: 0.15,
         max_tokens: 400,
         messages: [
           { role: "system", content: system },
@@ -341,6 +349,7 @@ export const magnataChat = createServerFn({ method: "POST" })
   .validator((input: unknown) => chatSchema.parse(input))
   .middleware([authMiddleware])
   .handler(async ({ context, data }): Promise<MagnataReply> => {
+    data = { ...data, message: correctTranscript(data.message) };
     const userId = context.userId;
     let treatment = await readTreatment(userId);
     const summary = await financeSummary(userId, data.month);
@@ -496,6 +505,20 @@ export const magnataChat = createServerFn({ method: "POST" })
     if (deniesOwnCapability(reply) || claimsGoalChanged(reply)) {
       reply = capabilityTrapReply(treatment);
     }
+    // Trava anti-delírio (v15): número inventado ou ação de tela
+    // afirmada sem executar cai para resposta determinística.
+    const allowedCents = [
+      summary.incomeCents, summary.expenseCents, summary.balanceCents,
+      summary.goalCents, Math.abs(summary.balanceCents - summary.goalCents),
+      loja.openFiadoCents, loja.soldTodayCents, loja.profitTodayCents,
+      parseLaunchAmountCents(data.message) ?? -1,
+      proposal?.amountCents ?? -1,
+    ];
+    if (inventedMoneyCents(reply, allowedCents) !== null || claimsPanelAction(reply)) {
+      reply =
+        financeAnswer(data.message, summary, treatment) ??
+        `Não vou inventar, ${treatment}. Neste mês entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. Repete a ordem curta que eu executo na hora.`;
+    }
 
     const assistantMessage = await appendMessage(userId, "assistant", reply);
     return { userMessage, assistantMessage, treatment, summary, proposal, brainConfigured };
@@ -515,46 +538,7 @@ export const magnataSpeak = createServerFn({ method: "POST" })
     z.object({ text: z.string().trim().min(1).max(4000) }).parse(input),
   )
   .middleware([authMiddleware])
-  .handler(
-    async ({
-      data,
-    }): Promise<{ audiosBase64: string[]; mimeType: string; voiceFailed: boolean }> => {
-      const fail = (reason: string) => {
-        console.error(`[magnata-voz] falha ao gerar voz da resposta: ${reason}`);
-        return { audiosBase64: [], mimeType: TTS_MIME_TYPE, voiceFailed: true };
-      };
-      const apiKey = process.env.MAGNATA_API_KEY?.trim();
-      if (!apiKey) return fail("MAGNATA_API_KEY ausente no servidor");
-      const chunks = splitTtsText(data.text);
-      if (chunks.length === 0) return fail("texto vazio após limpeza");
-      const audiosBase64: string[] = [];
-      for (const [index, chunk] of chunks.entries()) {
-        try {
-          const response = await fetch("https://api.groq.com/openai/v1/audio/speech", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-            body: JSON.stringify(ttsRequestBody(chunk, process.env)),
-            signal: AbortSignal.timeout(30_000),
-          });
-          if (!response.ok) {
-            // Status ajuda a diagnosticar (ex.: termos do modelo não
-            // aceitos na conta, modelo/voz inválidos) sem vazar segredo.
-            return fail(`Groq TTS HTTP ${response.status} no pedaço ${index + 1}/${chunks.length}`);
-          }
-          const buffer = Buffer.from(await response.arrayBuffer());
-          if (buffer.length === 0) return fail(`áudio vazio no pedaço ${index + 1}/${chunks.length}`);
-          audiosBase64.push(buffer.toString("base64"));
-        } catch (error) {
-          return fail(
-            `erro de rede/timeout no pedaço ${index + 1}/${chunks.length}: ${
-              error instanceof Error ? error.name : "desconhecido"
-            }`,
-          );
-        }
-      }
-      return { audiosBase64, mimeType: TTS_MIME_TYPE, voiceFailed: false };
-    },
-  );
+  .handler(async ({ data }) => speakMagnataText(data.text));
 
 /**
  * MAGNATA assistente pessoal fora do app (APK, Paulo 28/12/2026):
@@ -571,6 +555,8 @@ export const nativeMagnataSchema = z.object({
   month: monthSchema,
   hour: z.number().int().min(0).max(23),
   screenText: z.string().max(4000).optional(),
+  screenPackage: z.string().max(200).optional(),
+  screenAgeMs: z.number().int().min(0).max(86_400_000).optional(),
   notification: z.string().max(500).optional(),
   attachmentDataUrl: z
     .string()
@@ -584,6 +570,7 @@ export async function handleNativeMagnata(
   data: z.infer<typeof nativeMagnataSchema>,
 ): Promise<{ reply: string; treatment: Treatment; summary: FinanceSummary }> {
   const sql = await getSql();
+  data = { ...data, message: correctTranscript(data.message) };
   let treatment = await readTreatment(userId);
   const historyBefore = await readHistory(userId, 30);
   await appendMessage(userId, "user", data.message);
@@ -662,6 +649,22 @@ export async function handleNativeMagnata(
     }
   }
 
+  // Tela do celular: só com dado real e fresco da acessibilidade;
+  // sem dado, honesto — nunca "sim, estou vendo" sem ver, nunca
+  // responder com o painel (Paulo, 29/12/2026). Com captura anexada,
+  // quem descreve é a visão, logo abaixo.
+  if (!reply && !data.attachmentDataUrl) {
+    const fresh =
+      data.screenText && (data.screenAgeMs === undefined || data.screenAgeMs <= 30_000)
+        ? data.screenText
+        : null;
+    reply = phoneScreenAnswer(data.message, fresh, data.screenPackage, treatment);
+  }
+
+  if (!reply && parsePanelCommand(data.message)?.type === "open-qr") {
+    reply = `A câmera do QR Code abre dentro do FinanceLab, ${treatment}. Abra o aplicativo e me diga "abre o QR Code" que eu abro na hora — aqui fora eu não finjo que abri.`;
+  }
+
   const summary = await financeSummary(userId, data.month);
   const loja = await lojaContext(userId);
   const screen: ScreenContext = {
@@ -676,8 +679,8 @@ export async function handleNativeMagnata(
   const contextMessage = [
     data.message,
     data.screenText
-      ? `\n[Texto visível na tela atual do aparelho, via acessibilidade: ${data.screenText.slice(0, 2500)}]`
-      : "",
+      ? `\n[Texto visível na tela atual do celular${data.screenPackage ? ` (${data.screenPackage})` : ""}, via acessibilidade: ${data.screenText.slice(0, 2500)}. Se a pergunta for sobre a tela do celular, responda SÓ com isto, sem falar do painel nem dos números do FinanceLab.]`
+      : "\n[Sem texto da tela do celular agora: se perguntarem da tela, diga honestamente que não está vendo.]",
     data.notification ? `\n[Última notificação: ${data.notification}]` : "",
   ].join("");
 
@@ -701,6 +704,20 @@ export async function handleNativeMagnata(
   }
   if (!reply) reply = localButlerReply(data.message, summary, treatment, data.hour);
   if (deniesOwnCapability(reply)) reply = capabilityTrapReply(treatment);
+  if (
+    inventedMoneyCents(reply, [
+      summary.incomeCents, summary.expenseCents, summary.balanceCents,
+      summary.goalCents, Math.abs(summary.balanceCents - summary.goalCents),
+      loja.openFiadoCents, loja.soldTodayCents, loja.profitTodayCents,
+      parseLaunchAmountCents(data.message) ?? -1,
+    ]) !== null ||
+    claimsPanelAction(reply) ||
+    claimsLaunchRecorded(reply)
+  ) {
+    reply =
+      financeAnswer(data.message, summary, treatment) ??
+      `Não vou inventar, ${treatment}. Neste mês entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. Repete a ordem curta que eu executo na hora.`;
+  }
 
   await appendMessage(userId, "assistant", reply);
   return { reply, treatment, summary: await financeSummary(userId, data.month) };
@@ -729,6 +746,17 @@ export async function transcribeMagnataAudio(
     form.append("model", process.env.MAGNATA_STT_MODEL?.trim() || "whisper-large-v3-turbo");
     form.append("language", "pt");
     form.append("response_format", "json");
+    form.append("temperature", "0");
+    // Vocabulário de comando (v15): sem isto o Whisper errava
+    // justamente "lança/entrada/saída/QR Code" e o MAGNATA delirava.
+    form.append(
+      "prompt",
+      "Conversa em português brasileiro com o MAGNATA, assistente do FinanceLab. " +
+        "Ordens frequentes: lança uma entrada de trezentos, lança uma saída de cinquenta reais, " +
+        "altera a meta para três mil, quanto sobra, abre o QR Code, código de barras, " +
+        "Pix, fiado, estoque, sobra, senhor, madame. Valores por extenso: cem, duzentos, " +
+        "trezentos, quinhentos, mil, mil e duzentos, três mil reais e cinquenta centavos.",
+    );
     const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}` },
@@ -770,20 +798,36 @@ export async function speakMagnataText(
   if (chunks.length === 0) return fail("texto vazio após limpeza");
   const audiosBase64: string[] = [];
   for (const [index, chunk] of chunks.entries()) {
-    try {
-      const response = await fetch("https://api.groq.com/openai/v1/audio/speech", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify(ttsRequestBody(chunk, process.env)),
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!response.ok) return fail(`Groq TTS HTTP ${response.status} no pedaço ${index + 1}/${chunks.length}`);
-      const buffer = Buffer.from(await response.arrayBuffer());
-      if (buffer.length === 0) return fail(`áudio vazio no pedaço ${index + 1}/${chunks.length}`);
-      audiosBase64.push(buffer.toString("base64"));
-    } catch (error) {
-      return fail(`erro de rede/timeout no pedaço ${index + 1}/${chunks.length}: ${error instanceof Error ? error.name : "desconhecido"}`);
+    let lastReason = "desconhecido";
+    let done = false;
+    // Uma nova tentativa por pedaço (429/5xx/rede): cair na voz
+    // reserva do aparelho é o último recurso, nunca o primeiro
+    // (Paulo, 29/12/2026: voz feminina robótica em vez da aprovada).
+    for (let attempt = 0; attempt < 2 && !done; attempt++) {
+      try {
+        const response = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+          body: JSON.stringify(ttsRequestBody(chunk, process.env)),
+          signal: AbortSignal.timeout(30_000),
+        });
+        if (!response.ok) {
+          lastReason = `Groq TTS HTTP ${response.status} no pedaço ${index + 1}/${chunks.length}`;
+          if (response.status !== 429 && response.status < 500) return fail(lastReason);
+          continue;
+        }
+        const buffer = Buffer.from(await response.arrayBuffer());
+        if (buffer.length === 0) {
+          lastReason = `áudio vazio no pedaço ${index + 1}/${chunks.length}`;
+          continue;
+        }
+        audiosBase64.push(buffer.toString("base64"));
+        done = true;
+      } catch (error) {
+        lastReason = `erro de rede/timeout no pedaço ${index + 1}/${chunks.length}: ${error instanceof Error ? error.name : "desconhecido"}`;
+      }
     }
+    if (!done) return fail(lastReason);
   }
   return { audiosBase64, mimeType: TTS_MIME_TYPE, voiceFailed: false };
 }

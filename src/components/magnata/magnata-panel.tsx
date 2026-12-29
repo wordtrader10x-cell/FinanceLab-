@@ -4,6 +4,9 @@ import { Button } from "@/components/ui/button";
 import { defaultDateForMonth, formatBRL, type Transaction } from "@/lib/budget/model";
 import {
   completeGoalClarification,
+  correctTranscript,
+  panelCommandReply,
+  parsePanelCommand,
   completeLaunchClarification,
   goalClarificationReply,
   goalRecordedReply,
@@ -269,6 +272,11 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       const fail = () => {
         // Voz reserva do Android no APK antes de desistir de falar.
         if (isNativeApp()) {
+          // Reserva nunca entra calada (Paulo, 29/12/2026: voz de
+          // mulher robótica sem aviso): avisa 1x, por escrito.
+          noteVoiceFailure(
+            `Minha voz principal falhou agora, ${treatmentRef.current}. Vou responder com a voz reserva do aparelho, grave, até ela voltar.`,
+          );
           setSpeaking(true);
           void magnataNative
             .speakText({ text })
@@ -992,7 +1000,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   }
 
   async function send(raw?: string) {
-    const message = (raw ?? input).trim();
+    const message = correctTranscript((raw ?? input).trim());
     if ((!message && !attachment) || busyRef.current) return;
     // Ligação de verdade: com proposta pendente, "confirma"/"cancela"
     // falado ou digitado executa aqui no painel — não vai ao cérebro
@@ -1042,6 +1050,28 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       }
     }
     if (!attachment && message) {
+      // Comando de painel (abrir QR Code, loja, caderneta, novo
+      // lançamento): executa na tela de verdade, nunca vai ao
+      // cérebro só falar que abriu (Paulo, 29/12/2026).
+      const panelCommand = parsePanelCommand(message);
+      if (panelCommand) {
+        busyRef.current = true;
+        setBusy(true);
+        stopListening();
+        showUserMessage(message);
+        const eventName =
+          panelCommand.type === "open-qr"
+            ? "magnata:open-qr"
+            : panelCommand.type === "new-launch"
+              ? "magnata:new-launch"
+              : panelCommand.type === "show-panel"
+                ? "magnata:show-panel"
+                : "magnata:show-loja";
+        window.dispatchEvent(new CustomEvent(eventName));
+        lastActionRef.current = panelCommandReply(panelCommand, treatmentRef.current);
+        await finishLaunchNote(panelCommandReply(panelCommand, treatmentRef.current));
+        return;
+      }
       // Correção/desfazer do último lançamento gravado.
       const correction = parseLaunchCorrection(message);
       if (correction && !proposalRef.current) {

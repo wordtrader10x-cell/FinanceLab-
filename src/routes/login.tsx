@@ -20,7 +20,7 @@ function LoginPage() {
     try {
       const result = mode === "register"
         ? await authClient.signUp.email({ name: name.trim(), email: email.trim(), password })
-        : await authClient.signIn.email({ email: email.trim(), password });
+        : await authClient.signIn.email({ email: email.trim(), password, rememberMe: true });
       if (result.error) throw new Error(result.error.message || "Não foi possível autenticar.");
       await navigate({ to: "/" });
     } catch (cause) {

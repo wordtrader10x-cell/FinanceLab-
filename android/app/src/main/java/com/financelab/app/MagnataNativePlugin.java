@@ -306,9 +306,7 @@ public class MagnataNativePlugin extends Plugin {
                 return;
             }
             Runnable speak = () -> {
-                tts.setLanguage(new Locale("pt", "BR"));
-                tts.setPitch(0.75f);
-                tts.setSpeechRate(1.2f);
+                MagnataVoice.configure(tts);
                 tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                     @Override public void onStart(String id) {}
                     @Override public void onDone(String id) { call.resolve(); }

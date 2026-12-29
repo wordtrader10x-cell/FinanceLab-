@@ -48,6 +48,12 @@ import {
   parseGoalCommand,
   resumeCallDecision,
   treatmentRequest,
+  correctTranscript,
+  parsePanelCommand,
+  panelCommandReply,
+  inventedMoneyCents,
+  claimsPanelAction,
+  phoneScreenAnswer,
   type FinanceSummary,
   type LojaContext,
 } from "./logic.ts";
@@ -580,5 +586,65 @@ describe("MAGNATA — retoma sozinho ao voltar; vê a tela do FinanceLab (28/12/
       /não vou fingir/,
     );
     assert.equal(otherAppScreenReply("qual minha meta?", "senhor"), null);
+  });
+});
+
+describe("MAGNATA v15 — precisão, painel e anti-delírio", () => {
+  it("corrige transcrição das palavras de comando", () => {
+    assert.equal(correctTranscript("abre o que erre code"), "abre o QR Code");
+    assert.equal(correctTranscript("lansa uma em trada de trezentos"), "lança uma entrada de trezentos");
+    assert.equal(correctTranscript("quanto saiu esse mês"), "quanto saiu esse mês");
+  });
+  it("ordem falada com transcrição corrigida lança tipo e valor certos", () => {
+    const entrada = parseLaunchIntent(correctTranscript("lansa uma em trada de trezentos"));
+    assert.equal(entrada?.kind, "income");
+    assert.equal(entrada?.amountCents, 30_000);
+    const saida = parseLaunchIntent(correctTranscript("lança uma saída de cinquenta reais no mercado"));
+    assert.equal(saida?.kind, "expense");
+    assert.equal(saida?.amountCents, 5_000);
+  });
+  it("abrir QR Code é comando de painel, pergunta não abre", () => {
+    assert.deepEqual(parsePanelCommand("abre o QR Code"), { type: "open-qr" });
+    assert.deepEqual(parsePanelCommand("manda abrir o que erre code"), { type: "open-qr" });
+    assert.deepEqual(parsePanelCommand("lê o código de barras"), { type: "open-qr" });
+    assert.equal(parsePanelCommand("o que é QR Code?"), null);
+    assert.deepEqual(parsePanelCommand("mostra a caderneta"), { type: "show-fiado" });
+    assert.match(panelCommandReply({ type: "open-qr" }, "senhor"), /câmera do QR Code/);
+  });
+  it("número inventado e ação afirmada sem executar são detectados", () => {
+    assert.equal(inventedMoneyCents("Sobram R$ 9.999,00, senhor.", [376_544]), 999_900);
+    assert.equal(inventedMoneyCents("Sobram R$ 3.765,44, senhor.", [376_544]), null);
+    assert.equal(claimsPanelAction("Abri a câmera, senhor."), true);
+    assert.equal(claimsPanelAction("Não abri a câmera ainda, senhor."), false);
+  });
+});
+
+describe("MAGNATA v15 — tela do celular sem mentir", () => {
+  it("sem dado real, diz que não está vendo", () => {
+    const r = phoneScreenAnswer("tu está vendo a tela do meu celular?", null, null, "senhor") ?? "";
+    assert.match(r, /não estou vendo/);
+    assert.doesNotMatch(r, /sobra|R\$/);
+  });
+  it("com texto real da acessibilidade, descreve a tela atual", () => {
+    const r = phoneScreenAnswer(
+      "o que eu estou fazendo?",
+      "Configurações | Acessibilidade | MAGNATA vendo a tela | Ativado",
+      "com.android.settings",
+      "senhor",
+    ) ?? "";
+    assert.match(r, /Configurações do Android/);
+    assert.match(r, /Acessibilidade/);
+  });
+  it("pergunta financeira não vira tela do celular", () => {
+    assert.equal(phoneScreenAnswer("quanto sobra?", "x | y", null, "senhor"), null);
+  });
+});
+
+describe("MAGNATA v15 — três mil não vira três reais", () => {
+  it("valor com mil por extenso e em algarismo", () => {
+    assert.equal(parseLaunchIntent("lança uma entrada de três mil reais")?.amountCents, 300_000);
+    assert.equal(parseLaunchIntent("entrada de 3 mil")?.amountCents, 300_000);
+    assert.equal(parseLaunchIntent("lança uma saída de três mil e quinhentos")?.amountCents, 350_000);
+    assert.equal(parseLaunchIntent("lança três mil de entrada")?.kind, "income");
   });
 });

@@ -30,6 +30,15 @@ public class MagnataCaptureActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CAPTURE && resultCode != RESULT_OK) {
+            Intent service = new Intent(this, MagnataOverlayService.class);
+            service.setAction(MagnataOverlayService.ACTION_CAPTURE_DENIED);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(service);
+            } else {
+                startService(service);
+            }
+        }
         if (requestCode == REQUEST_CAPTURE && resultCode == RESULT_OK && data != null) {
             Intent service = new Intent(this, MagnataOverlayService.class);
             service.setAction(MagnataOverlayService.ACTION_CAPTURE_GRANTED);

@@ -1,9 +1,13 @@
 package com.financelab.app;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
 import android.content.SharedPreferences;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import java.util.List;
 import java.util.ArrayDeque;
 
 /**
@@ -48,8 +52,36 @@ public class MagnataAccessibilityService extends AccessibilityService {
         } catch (Exception ignored) {}
     }
 
+    /** Leitura fresca sob demanda, antes de responder (v15). */
+    public void refreshNow() {
+        try { readScreen(); } catch (Exception ignored) {}
+    }
+
     private void readScreen() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
+        AccessibilityNodeInfo root = null;
+        String rootPackage = "";
+        // Janela de OUTRO app, não a do rosto flutuante/FinanceLab:
+        // sem isto ele "via" a própria janela e delirava (29/12/2026).
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo window : windows) {
+                    AccessibilityNodeInfo candidate = window.getRoot();
+                    if (candidate == null || candidate.getPackageName() == null) continue;
+                    String pkg = candidate.getPackageName().toString();
+                    if (!pkg.equals(getPackageName())) {
+                        root = candidate;
+                        rootPackage = pkg;
+                        break;
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        if (root == null) {
+            root = getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null)
+                rootPackage = root.getPackageName().toString();
+        }
         if (root == null) return;
         StringBuilder out = new StringBuilder();
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
@@ -71,6 +103,7 @@ public class MagnataAccessibilityService extends AccessibilityService {
             SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
             prefs.edit()
                 .putString("last_screen_text", out.toString())
+                .putString("last_screen_package", rootPackage)
                 .putLong("last_screen_at", System.currentTimeMillis())
                 .apply();
         }
@@ -89,12 +122,60 @@ public class MagnataAccessibilityService extends AccessibilityService {
                 case "inicio": return performGlobalAction(GLOBAL_ACTION_HOME);
                 case "recentes": return performGlobalAction(GLOBAL_ACTION_RECENTS);
                 case "notificacoes": return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
+                case "rolar-baixo": return scroll(true);
+                case "rolar-cima": return scroll(false);
+                case "menu-apps": return openAppDrawer();
                 default:
                     if (command.startsWith("tocar:")) {
                         return clickByText(command.substring(6).trim());
                     }
                     return false;
             }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private boolean scroll(boolean forward) {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) return false;
+        ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>();
+        queue.add(root);
+        int visited = 0;
+        while (!queue.isEmpty() && visited < 600) {
+            AccessibilityNodeInfo node = queue.poll();
+            visited++;
+            if (node.isScrollable()) {
+                return node.performAction(forward
+                    ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+            }
+            for (int i = 0; i < node.getChildCount(); i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child != null) queue.add(child);
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Menu de ferramentas/gaveta de apps (Paulo, 29/12/2026): não há
+     * ação global para gaveta; vai para a tela inicial e desliza para
+     * cima, como o dedo faria. Devolve se o gesto foi aceito.
+     */
+    public boolean openAppDrawer() {
+        try {
+            performGlobalAction(GLOBAL_ACTION_HOME);
+            android.util.DisplayMetrics metrics = getResources().getDisplayMetrics();
+            int w = metrics.widthPixels;
+            int h = metrics.heightPixels;
+            Path path = new Path();
+            path.moveTo(w / 2f, h * 0.85f);
+            path.lineTo(w / 2f, h * 0.35f);
+            GestureDescription gesture = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 350, 300))
+                .build();
+            return dispatchGesture(gesture, null, null);
         } catch (Exception e) {
             return false;
         }

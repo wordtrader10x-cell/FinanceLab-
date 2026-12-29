@@ -75,6 +75,10 @@ final class MagnataRecorder {
         long startedAt = System.currentTimeMillis();
         long lastVoiceAt = 0;
         boolean heardVoice = false;
+        // v15: aparar silêncio das pontas. Áudio com segundos de
+        // silêncio/ruído antes da fala fazia a transcrição delirar.
+        int firstVoiceByte = -1;
+        int lastVoiceByte = 0;
         try {
             audio.startRecording();
             if (audio.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
@@ -97,9 +101,11 @@ final class MagnataRecorder {
                 }
                 double rms = samples > 0 ? Math.sqrt(sum / samples) : 0;
                 long now = System.currentTimeMillis();
-                if (rms > 700) {
+                if (rms > 500) {
+                    if (!heardVoice) firstVoiceByte = pcm.size() - read;
                     heardVoice = true;
                     lastVoiceAt = now;
+                    lastVoiceByte = pcm.size();
                 }
                 if (heardVoice && now - lastVoiceAt >= 1800) break;
                 if (!heardVoice && now - startedAt >= 12000) break;
@@ -118,7 +124,33 @@ final class MagnataRecorder {
             callback.onSilence();
             return;
         }
-        callback.onAudio(Base64.encodeToString(wav(pcm.toByteArray()), Base64.NO_WRAP));
+        byte[] all = pcm.toByteArray();
+        int preRoll = SAMPLE_RATE * 2 * 3 / 10; // 300ms antes da fala
+        int from = Math.max(0, (firstVoiceByte < 0 ? 0 : firstVoiceByte) - preRoll);
+        int to = Math.min(all.length, lastVoiceByte + preRoll);
+        if (to - from < SAMPLE_RATE) { from = 0; to = all.length; }
+        byte[] speech = new byte[to - from];
+        System.arraycopy(all, from, speech, 0, speech.length);
+        normalize(speech);
+        callback.onAudio(Base64.encodeToString(wav(speech), Base64.NO_WRAP));
+    }
+
+    /** Ganho: fala baixa do A06 sobe para perto do pico, sem estourar. */
+    private void normalize(byte[] pcm) {
+        int peak = 0;
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int sample = (pcm[i] & 0xff) | (pcm[i + 1] << 8);
+            peak = Math.max(peak, Math.abs(sample));
+        }
+        if (peak < 1000 || peak >= 29000) return;
+        double gain = 29000.0 / peak;
+        for (int i = 0; i + 1 < pcm.length; i += 2) {
+            int sample = (pcm[i] & 0xff) | (pcm[i + 1] << 8);
+            int scaled = (int) Math.round(sample * gain);
+            scaled = Math.max(-32768, Math.min(32767, scaled));
+            pcm[i] = (byte) (scaled & 0xff);
+            pcm[i + 1] = (byte) ((scaled >> 8) & 0xff);
+        }
     }
 
     private byte[] wav(byte[] pcm) {

@@ -28,6 +28,95 @@ export function normalize(text: string): string {
     .replace(/[\u0300-\u036f]/g, "");
 }
 
+/**
+ * Correção de transcrição (v15, Paulo 29/12/2026: "delirando, não
+ * responde com precisão"). O Whisper erra justamente as palavras de
+ * comando; aqui só entram trocas seguras, palavra inteira, que nunca
+ * mudam o sentido de uma frase comum.
+ */
+export function correctTranscript(text: string): string {
+  return text
+    .replace(/\b(que\s*erre|q\s*r|quiu\s*ar|kyu\s*ar)\s*(code|cod|coode)?\b/gi, "QR Code")
+    .replace(/\bqr\s*cod\b/gi, "QR Code")
+    .replace(/\bcodigo de barra\b/gi, "código de barras")
+    .replace(/\b(lansa|lansar|lanse|lancha|lanchar)\b/gi, (m) =>
+      /r$|char$/i.test(m) ? "lançar" : "lança",
+    )
+    .replace(/\b(em\s*trada|intrada)\b/gi, "entrada")
+    .replace(/\bmagnata\b/gi, "MAGNATA")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export type PanelCommand =
+  | { type: "open-qr" }
+  | { type: "show-loja" }
+  | { type: "show-fiado" }
+  | { type: "new-launch" }
+  | { type: "show-panel" };
+
+/**
+ * Comando de painel determinístico (v15: "mandei abrir o QR Code e
+ * não abriu" — caía no cérebro, que só falava). Ordem de abrir/ler
+ * QR ou código de barras abre a câmera de verdade; navegar para
+ * loja/caderneta/painel e novo lançamento também executam na tela.
+ * Pergunta sobre QR ("o que é QR Code?") NÃO abre nada.
+ */
+export function parsePanelCommand(text: string): PanelCommand | null {
+  const t = normalize(correctTranscript(text));
+  if (/^(o que|qual|como|por ?que|quando|onde)\b/.test(t.trim())) return null;
+  const order =
+    /\b(abre|abrir|abra|le|ler|leia|escaneia|escanear|escaneie|liga|ligar|mostra|mostrar|mostre|vai|ir|volta|voltar|quero|manda|mexe|usa|usar)\b/.test(t);
+  if (/\b(qr code|qr|codigo de barras|camera|scanner|escaner)\b/.test(t) && order)
+    return { type: "open-qr" };
+  if (/\b(novo lancamento|lancar (um|uma)? ?(gasto|entrada|saida)? ?(novo|manual)|formulario)\b/.test(t) && order)
+    return { type: "new-launch" };
+  if (/\b(caderneta|fiado)\b/.test(t) && order) return { type: "show-fiado" };
+  if (/\b(loja|estoque|produtos?)\b/.test(t) && order) return { type: "show-loja" };
+  if (/\b(painel|orcamento|inicio|comeco|topo)\b/.test(t) && order)
+    return { type: "show-panel" };
+  return null;
+}
+
+export function panelCommandReply(command: PanelCommand, treatment: Treatment): string {
+  switch (command.type) {
+    case "open-qr":
+      return `Abrindo a câmera do QR Code, ${treatment}. Aponte para o código do produto.`;
+    case "show-loja":
+      return `Mostrando a loja, ${treatment}.`;
+    case "show-fiado":
+      return `Mostrando a caderneta de fiado, ${treatment}.`;
+    case "new-launch":
+      return `Abrindo o novo lançamento, ${treatment}.`;
+    case "show-panel":
+      return `Voltando ao painel, ${treatment}.`;
+  }
+}
+
+/**
+ * Trava anti-delírio de número (v15): resposta do cérebro citando
+ * valor em R$ que não está nos dados reais nem no que o usuário
+ * disse é invenção — cai fora. Quem fala número é o FinanceLab.
+ */
+export function inventedMoneyCents(reply: string, allowedCents: number[]): number | null {
+  const allowed = new Set(allowedCents.map((c) => Math.abs(Math.round(c))));
+  for (const match of reply.matchAll(/r\$\s*([\d.]+(?:,\d{1,2})?)/gi)) {
+    const cents = parseMoneyToCents(
+      /^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(match[1])
+        ? match[1].replace(/\./g, "")
+        : match[1],
+    );
+    if (cents !== null && !allowed.has(Math.abs(cents))) return cents;
+  }
+  return null;
+}
+
+/** Cérebro afirmando ação de tela que não executou ("abri a câmera"). */
+export function claimsPanelAction(text: string): boolean {
+  const t = normalize(text).replace(/\bnao (abri|mostrei|liguei|executei|toquei|controlei)\b[^.!?]*/g, "");
+  return /\b(abri|mostrei|liguei a camera|executei|toquei em|controlei a tela|ja abriu)\b/.test(t);
+}
+
 export function treatmentRequest(text: string): Treatment | null {
   const t = normalize(text);
   if (/(me chama|pode me chamar|quero ser chamad[ao])[^.]*\bmadame\b/.test(t)) return "madame";
@@ -184,6 +273,14 @@ function parseNumericAmountCents(t: string): number | null {
     if (!cents) continue;
     let score = 0;
     if (money[1]) score += 10;
+    // "3 mil" / "2 milhões" (v15: virava R$ 3,00 e o MAGNATA
+    // perguntava "três reais?"): multiplicador falado depois do número.
+    const afterNumber = t.slice((money.index ?? 0) + money[0].length);
+    const multiplier = afterNumber.match(/^\s*(mil|milhao|milhoes)\b/);
+    if (multiplier && !money[4]) {
+      cents *= multiplier[1] === "mil" ? 1_000 : 1_000_000;
+      score += 10;
+    }
     if (money[4]?.startsWith("centavo")) {
       if (cents >= 10_000) continue;
       cents = Math.round(cents / 100);
@@ -851,6 +948,44 @@ export function otherAppScreenReply(text: string, treatment: Treatment): string 
   if (!asksOther) return null;
   const pronome = treatment === "madame" ? "a senhora" : "o senhor";
   return `Aqui na web eu vejo a tela do FinanceLab e executo o que ${pronome} mandar nela, ${treatment}. Ver a tela de outros apps e ficar por cima deles entra no aplicativo instalado, com as permissões que ${pronome} aceitar — não vou fingir que já faço isso aqui.`;
+}
+
+/** Pergunta sobre a tela do CELULAR (fora do FinanceLab). */
+export function asksPhoneScreen(text: string): boolean {
+  const t = normalize(text);
+  return /(esta vendo|ta vendo|consegue ver|o que (tem|esta|ta) (na|nessa|nesta) tela|essa tela|minha tela|tela do (meu )?celular|o que (eu )?estou fazendo|o que voce ve|ve (a|minha) tela|vendo (a|minha) tela)/.test(t);
+}
+
+const PACKAGE_NAMES: Record<string, string> = {
+  "com.android.settings": "Configurações do Android",
+  "com.whatsapp": "WhatsApp",
+  "com.instagram.android": "Instagram",
+  "com.google.android.youtube": "YouTube",
+  "com.android.chrome": "Chrome",
+  "com.financelab.app": "FinanceLab",
+};
+
+/**
+ * Tela do celular fora do app (v15, Paulo 29/12/2026: MAGNATA disse
+ * "sim, estou vendo" sem ver e falou do painel). Só afirma que vê
+ * com texto real e fresco da acessibilidade; sem dado, honesto.
+ * Nunca responde com números do painel para pergunta de tela.
+ */
+export function phoneScreenAnswer(
+  text: string,
+  screenText: string | null | undefined,
+  screenPackage: string | null | undefined,
+  treatment: Treatment,
+): string | null {
+  if (!asksPhoneScreen(text)) return null;
+  const items = [...new Set((screenText ?? "").split("|").map((i) => i.trim()).filter(Boolean))]
+    .filter((i) => i.length > 1)
+    .slice(0, 8);
+  if (items.length === 0) {
+    return `Agora eu não estou vendo a tela do seu celular, ${treatment} — não vou fingir que estou. Para eu ver, o "MAGNATA vendo a tela" precisa estar ligado na acessibilidade e, para a imagem da tela, o senhor aceita a captura quando o Android pedir.`;
+  }
+  const app = screenPackage ? (PACKAGE_NAMES[screenPackage] ?? screenPackage) : null;
+  return `Estou vendo sim, ${treatment}${app ? `, no ${app}` : ""}. Na tela aparece: ${items.join("; ")}.`;
 }
 
 /** Respostas de loja/fiado com números reais do FinanceLab. */

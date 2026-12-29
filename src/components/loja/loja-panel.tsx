@@ -56,6 +56,8 @@ export function LojaPanel() {
   const [fiadoForm, setFiadoForm] = useState({ name: "", phone: "", amount: "", description: "", kind: "fiado" as "fiado" | "emprestimo", due: "" });
   const [pixForm, setPixForm] = useState<PixConfig | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const startScanRef = useRef<(() => void) | null>(null);
   const stopScanRef = useRef<(() => void) | null>(null);
 
   const refresh = useCallback(async () => {
@@ -74,6 +76,23 @@ export function LojaPanel() {
     void refresh();
     return () => stopScanRef.current?.();
   }, [refresh]);
+
+  // Comando de voz do MAGNATA (v15): "abre o QR Code" abre a câmera
+  // de verdade e rola até a loja; "mostra a loja/caderneta" só rola.
+  useEffect(() => {
+    const show = () =>
+      sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const openQr = () => {
+      show();
+      window.setTimeout(() => startScanRef.current?.(), 350);
+    };
+    window.addEventListener("magnata:open-qr", openQr);
+    window.addEventListener("magnata:show-loja", show);
+    return () => {
+      window.removeEventListener("magnata:open-qr", openQr);
+      window.removeEventListener("magnata:show-loja", show);
+    };
+  }, []);
 
   const alerts = lojaAlerts(products, receivables, today);
   const open = receivables.filter((r) => !r.paidAt);
@@ -153,6 +172,8 @@ export function LojaPanel() {
       setNotice("Não consegui abrir a câmera. Digite o código do produto abaixo.");
     }
   }
+
+  startScanRef.current = () => void startScan();
 
   function stopScan() {
     stopScanRef.current?.();
@@ -252,7 +273,7 @@ export function LojaPanel() {
   }
 
   return (
-    <section className="rounded-panel border border-line bg-sheet p-4 sm:p-6" aria-label="Loja e caderneta de fiado">
+    <section ref={sectionRef} className="rounded-panel border border-line bg-sheet p-4 sm:p-6" aria-label="Loja e caderneta de fiado">
       <h2 className="flex items-center gap-2 text-lg font-semibold">
         <Package className="size-5 text-accent" aria-hidden="true" />
         Loja e caderneta de fiado

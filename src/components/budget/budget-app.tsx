@@ -105,6 +105,19 @@ function Planner() {
   const [editor, setEditor] = useState<Transaction | "new" | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Transaction | null>(null);
   const [editingGoal, setEditingGoal] = useState(false);
+
+  // Comando de voz do MAGNATA (v15): novo lançamento abre o
+  // formulário; voltar ao painel rola para o topo.
+  useEffect(() => {
+    const newLaunch = () => setEditor("new");
+    const showPanel = () => window.scrollTo({ top: 0, behavior: "smooth" });
+    window.addEventListener("magnata:new-launch", newLaunch);
+    window.addEventListener("magnata:show-panel", showPanel);
+    return () => {
+      window.removeEventListener("magnata:new-launch", newLaunch);
+      window.removeEventListener("magnata:show-panel", showPanel);
+    };
+  }, []);
   const [goalInput, setGoalInput] = useState("");
   const [goalError, setGoalError] = useState("");
 
