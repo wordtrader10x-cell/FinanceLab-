@@ -706,6 +706,56 @@ export async function handleNativeMagnata(
   return { reply, treatment, summary: await financeSummary(userId, data.month) };
 }
 
+
+/**
+ * Transcrição da escuta do APK: o app grava o microfone (permissão
+ * aceita) e o servidor transcreve em pt-BR. O reconhecedor do
+ * aparelho devolvia erro de permissão mesmo com microfone aceito
+ * no A06 (29/12/2026) — gravar+transcrever aqui não depende dele.
+ * Falha devolve código curto, nunca inventa transcrição.
+ */
+export async function transcribeMagnataAudio(
+  audioBase64: string,
+): Promise<{ transcript: string; error: string | null }> {
+  const apiKey = process.env.MAGNATA_API_KEY?.trim();
+  if (!apiKey) return { transcript: "", error: "sem-chave-servidor" };
+  try {
+    const form = new FormData();
+    form.append(
+      "file",
+      new Blob([Buffer.from(audioBase64, "base64")], { type: "audio/wav" }),
+      "fala.wav",
+    );
+    form.append("model", process.env.MAGNATA_STT_MODEL?.trim() || "whisper-large-v3-turbo");
+    form.append("language", "pt");
+    form.append("response_format", "json");
+    const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) {
+      console.error(`[magnata-escuta] Groq STT HTTP ${response.status}`);
+      return { transcript: "", error: `transcricao-http-${response.status}` };
+    }
+    const data = (await response.json()) as { text?: string };
+    return { transcript: (data.text ?? "").trim(), error: null };
+  } catch (error) {
+    console.error(
+      `[magnata-escuta] falha de transcrição: ${error instanceof Error ? error.name : "desconhecido"}`,
+    );
+    return { transcript: "", error: "transcricao-rede" };
+  }
+}
+
+export const magnataTranscribe = createServerFn({ method: "POST" })
+  .validator((input: unknown) =>
+    z.object({ audioBase64: z.string().min(100).max(3_000_000) }).parse(input),
+  )
+  .middleware([authMiddleware])
+  .handler(async ({ data }) => transcribeMagnataAudio(data.audioBase64));
+
 /** Voz do MAGNATA para o APK: mesmos pedaços WAV do painel. */
 export async function speakMagnataText(
   text: string,

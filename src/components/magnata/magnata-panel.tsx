@@ -34,6 +34,7 @@ import {
   loadMagnata,
   magnataChat,
   magnataSpeak,
+  magnataTranscribe,
   recordMagnataNote,
   setMagnataTreatment,
   type MagnataMessage,
@@ -164,6 +165,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     window.localStorage.setItem("magnata-call-intent", on ? "on" : "off");
   }, []);
   const micDeniedRef = useRef(false);
+  const lastListenErrorRef = useRef<string | null>(null);
   // Aviso de microfone negado 1x por tentativa: no A06 ele apareceu
   // duas vezes seguidas e derrubou a ligação (29/12/2026).
   const micDeniedNotedRef = useRef(false);
@@ -265,6 +267,24 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         return;
       }
       const fail = () => {
+        // Voz reserva do Android no APK antes de desistir de falar.
+        if (isNativeApp()) {
+          setSpeaking(true);
+          void magnataNative
+            .speakText({ text })
+            .then(() => {
+              setSpeaking(false);
+              after?.();
+            })
+            .catch(() => {
+              setSpeaking(false);
+              noteVoiceFailure(
+                `Não consegui falar agora, ${treatmentRef.current}. Minha resposta ficou escrita aqui na tela.`,
+              );
+              after?.();
+            });
+          return;
+        }
         noteVoiceFailure(
           `Não consegui falar agora, ${treatmentRef.current}. Minha resposta ficou escrita aqui na tela.`,
         );
@@ -358,9 +378,9 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
             role: "assistant",
             content: micDeniedRef.current
               ? isNativeApp()
-                ? `O microfone está negado para o FinanceLab, ${treatmentRef.current}. Toque em Permitir na linha do microfone aqui embaixo e depois toque em mim, que eu volto a ouvir.`
+                ? `O microfone está negado para o FinanceLab, ${treatmentRef.current}. Toque em mim que eu peço a permissão na hora.`
                 : `O microfone está negado para esta página, ${treatmentRef.current}. Libere o microfone nas permissões do navegador e volte aqui, que eu retomo a ligação sozinho.`
-              : `Não consegui ouvir agora, ${treatmentRef.current}. Toque em mim para tentar de novo, ou fale pela caixinha de texto.`,
+              : `Não consegui ouvir agora, ${treatmentRef.current}${lastListenErrorRef.current ? ` (erro ${lastListenErrorRef.current})` : ""}. Toque em mim para tentar de novo, ou fale pela caixinha de texto.`,
             attachmentName: null,
             createdAt: new Date().toISOString(),
           },
@@ -529,18 +549,43 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
             apply({ type: "silence", at: Date.now() + LISTENING_SILENCE_MS + 1 });
             return;
           }
+          if (event.type === "audio" && event.audioBase64) {
+            recognitionActiveRef.current = false;
+            setListening(false);
+            window.clearTimeout(watchdogRef.current);
+            // Servidor transcreve a fala gravada no app.
+            void magnataTranscribe({ data: { audioBase64: event.audioBase64 } })
+              .then((heard) => {
+                if (heard.error) {
+                  lastListenErrorRef.current = heard.error;
+                  apply({ type: "error", error: heard.error, at: Date.now() });
+                  return;
+                }
+                const transcript = merge(heard.transcript.trim());
+                if (!transcript) {
+                  apply({ type: "end", at: Date.now() });
+                  return;
+                }
+                setHeard(transcript);
+                apply({ type: "final", transcript, at: Date.now() });
+                apply({ type: "silence", at: Date.now() + LISTENING_SILENCE_MS + 1 });
+              })
+              .catch(() => {
+                lastListenErrorRef.current = "transcricao-rede";
+                apply({ type: "error", error: "transcricao-rede", at: Date.now() });
+              });
+            return;
+          }
           if (event.type === "error") {
             recognitionActiveRef.current = false;
             setListening(false);
             window.clearTimeout(watchdogRef.current);
+            lastListenErrorRef.current = event.error ?? "desconhecido";
             if (event.error === "not-allowed" || event.error === "service-not-allowed") {
               micDeniedRef.current = true;
-              apply({ type: "error", error: event.error, at: Date.now() });
-            } else if (event.error !== "client") {
-              // no-match/no-speech/busy/rede: ciclo de silêncio,
-              // reinicia preservando o ouvido, sem derrubar.
-              apply({ type: "end", at: Date.now() });
             }
+            // Erro exato aparece na tela; ligação não cai.
+            apply({ type: "error", error: event.error ?? "desconhecido", at: Date.now() });
             return;
           }
           if (event.type === "end") {
@@ -564,7 +609,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         stopCurrent();
         apply({ type: "end", at: Date.now() });
       }
-    }, 12_000);
+    }, 35_000);
     void magnataNative.startListening().catch(() => {
       recognitionActiveRef.current = false;
       setListening(false);

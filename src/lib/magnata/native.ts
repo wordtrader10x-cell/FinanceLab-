@@ -21,10 +21,12 @@ export type MagnataNativeStatus = {
 };
 
 export type MagnataSpeechEvent = {
-  type: "start" | "partial" | "final" | "end" | "error";
+  type: "start" | "partial" | "final" | "end" | "error" | "audio";
   transcript?: string;
-  /** Código exato do erro (ex.: "not-allowed", "no-speech"). */
+  /** Código exato do erro (ex.: "not-allowed", "audio-nao-gravando"). */
   error?: string;
+  /** Fala gravada no app (WAV base64) para o servidor transcrever. */
+  audioBase64?: string;
 };
 
 type MagnataNativePlugin = {
@@ -38,6 +40,7 @@ type MagnataNativePlugin = {
   stopOverlay(): Promise<void>;
   startListening(): Promise<void>;
   stopListening(): Promise<void>;
+  speakText(options: { text: string }): Promise<void>;
   addListener(
     eventName: "magnataSpeech",
     listener: (event: MagnataSpeechEvent) => void,

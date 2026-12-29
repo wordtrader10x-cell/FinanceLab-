@@ -25,9 +25,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
@@ -81,7 +80,8 @@ public class MagnataOverlayService extends Service {
     private String cookie;
     private boolean callActive = false;
     private boolean speaking = false;
-    private SpeechRecognizer recognizer;
+    private final MagnataRecorder recorder = new MagnataRecorder();
+    private TextToSpeech tts;
     private MediaPlayer player;
     private int silenceCycles = 0;
 
@@ -257,70 +257,32 @@ public class MagnataOverlayService extends Service {
     private void endCall(String message) {
         callActive = false;
         speaking = false;
-        if (recognizer != null) { try { recognizer.cancel(); } catch (Exception ignored) {} }
+        recorder.cancel();
+        if (tts != null) { try { tts.stop(); } catch (Exception ignored) {} }
         if (player != null) { try { player.stop(); } catch (Exception ignored) {} }
         notifyStatus("Assistente ativo. Toque no MAGNATA para conversar.");
         if (message != null) toast(message);
     }
 
     private void listen() {
-        if (!callActive || speaking) return;
-        main.post(() -> {
-            if (!callActive || speaking) return;
-            if (recognizer == null) {
-                if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                    endCall("Este aparelho não tem reconhecimento de voz disponível.");
+        if (!callActive || speaking || recorder.isRecording()) return;
+        // Grava no app, servidor transcreve (SpeechRecognizer do
+        // A06 devolvia erro 9 com microfone aceito, 29/12/2026).
+        recorder.start(new MagnataRecorder.Callback() {
+            @Override public void onAudio(String wavBase64) {
+                if (callActive) askServerAudio(wavBase64);
+            }
+            @Override public void onSilence() {
+                if (!callActive || speaking) return;
+                silenceCycles++;
+                if (silenceCycles >= 6) {
+                    main.post(() -> endCall("Fiquei em silêncio por aqui. Toque no MAGNATA para falar de novo."));
                     return;
                 }
-                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
-                recognizer.setRecognitionListener(new RecognitionListener() {
-                    @Override public void onReadyForSpeech(Bundle p) {}
-                    @Override public void onBeginningOfSpeech() { silenceCycles = 0; }
-                    @Override public void onRmsChanged(float v) {}
-                    @Override public void onBufferReceived(byte[] b) {}
-                    @Override public void onEndOfSpeech() {}
-                    @Override public void onPartialResults(Bundle p) {}
-                    @Override public void onEvent(int t, Bundle p) {}
-                    @Override public void onError(int error) {
-                        if (!callActive || speaking) return;
-                        if (error == SpeechRecognizer.ERROR_NO_MATCH
-                                || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
-                            silenceCycles++;
-                            if (silenceCycles >= 6) {
-                                endCall("Fiquei em silêncio por aqui. Toque no MAGNATA para falar de novo.");
-                                return;
-                            }
-                            main.postDelayed(() -> listen(), 400);
-                        } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                            endCall("Microfone negado para o MAGNATA. Aceite no FinanceLab e tente de novo.");
-                        } else {
-                            main.postDelayed(() -> listen(), 800);
-                        }
-                    }
-                    @Override public void onResults(Bundle results) {
-                        ArrayList<String> heard = results.getStringArrayList(
-                            SpeechRecognizer.RESULTS_RECOGNITION);
-                        String text = heard == null || heard.isEmpty() ? "" : heard.get(0).trim();
-                        if (!callActive) return;
-                        if (text.isEmpty()) { listen(); return; }
-                        silenceCycles = 0;
-                        handleHeard(text);
-                    }
-                });
+                main.postDelayed(() -> listen(), 400);
             }
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR");
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            // Espera concluir: silêncio maior antes de fechar a fala.
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500);
-            try {
-                recognizer.startListening(intent);
-            } catch (Exception e) {
-                main.postDelayed(() -> listen(), 800);
+            @Override public void onError(String code) {
+                main.post(() -> endCall("Não consegui ouvir agora (erro " + code + "). Toque no MAGNATA para tentar de novo."));
             }
         });
     }
@@ -438,7 +400,15 @@ public class MagnataOverlayService extends Service {
 
     // ---------- Cérebro/voz do FinanceLab ----------
 
+    private void askServerAudio(String wavBase64) {
+        askServer(null, null, wavBase64);
+    }
+
     private void askServer(String text, String attachmentDataUrl) {
+        askServer(text, attachmentDataUrl, null);
+    }
+
+    private void askServer(String text, String attachmentDataUrl, String audioBase64) {
         notifyStatus("MAGNATA pensando…");
         new Thread(() -> {
             try {
@@ -450,7 +420,8 @@ public class MagnataOverlayService extends Service {
                 String notification = prefs.getString("last_notification", "");
 
                 JSONObject body = new JSONObject();
-                body.put("message", text);
+                if (text != null) body.put("message", text);
+                if (audioBase64 != null) body.put("audioBase64", audioBase64);
                 body.put("month", new SimpleDateFormat("yyyy-MM", Locale.ROOT).format(new Date()));
                 body.put("hour", Integer.parseInt(
                     new SimpleDateFormat("H", Locale.ROOT).format(new Date())));
@@ -507,13 +478,52 @@ public class MagnataOverlayService extends Service {
         if (!callActive) return;
         notifyStatus(reply == null || reply.isEmpty() ? "MAGNATA ouvindo." : reply);
         if (voiceFailed || audios == null || audios.length() == 0) {
-            toast(reply == null || reply.isEmpty()
-                ? "MAGNATA: não consegui falar agora." : reply);
-            listen();
+            // Voz reserva do Android: nunca calar a resposta.
+            if (reply != null && !reply.isEmpty()) {
+                speaking = true;
+                speakNative(reply);
+            } else {
+                toast("MAGNATA: não consegui falar agora.");
+                listen();
+            }
             return;
         }
         speaking = true;
         playChunk(audios, 0);
+    }
+
+    private void speakNative(String reply) {
+        Runnable speak = () -> {
+            tts.setLanguage(new Locale("pt", "BR"));
+            tts.setPitch(0.75f);
+            tts.setSpeechRate(1.2f);
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String id) {}
+                @Override public void onDone(String id) {
+                    main.post(() -> {
+                        speaking = false;
+                        notifyStatus("MAGNATA ouvindo. Fale; toque nele para encerrar.");
+                        listen();
+                    });
+                }
+                @Override public void onError(String id) {
+                    main.post(() -> { speaking = false; toast(reply); listen(); });
+                }
+            });
+            if (tts.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "magnata") == TextToSpeech.ERROR) {
+                speaking = false;
+                toast(reply);
+                listen();
+            }
+        };
+        if (tts != null) {
+            speak.run();
+        } else {
+            tts = new TextToSpeech(this, status -> {
+                if (status == TextToSpeech.SUCCESS) main.post(speak);
+                else main.post(() -> { speaking = false; toast(reply); listen(); });
+            });
+        }
     }
 
     private void playChunk(JSONArray audios, int index) {
@@ -551,7 +561,8 @@ public class MagnataOverlayService extends Service {
     @Override
     public void onDestroy() {
         callActive = false;
-        if (recognizer != null) { try { recognizer.destroy(); } catch (Exception ignored) {} }
+        recorder.cancel();
+        if (tts != null) { try { tts.stop(); tts.shutdown(); } catch (Exception ignored) {} }
         if (player != null) { try { player.release(); } catch (Exception ignored) {} }
         if (virtualDisplay != null) virtualDisplay.release();
         if (projection != null) projection.stop();

@@ -14,9 +14,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.speech.RecognitionListener;
-import android.speech.RecognizerIntent;
-import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.view.accessibility.AccessibilityManager;
 import android.webkit.CookieManager;
 import androidx.core.content.ContextCompat;
@@ -27,7 +26,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
-import java.util.ArrayList;
+import java.util.Locale;
 import java.util.List;
 
 /**
@@ -50,8 +49,9 @@ import java.util.List;
 public class MagnataNativePlugin extends Plugin {
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private SpeechRecognizer recognizer;
-    private boolean listening = false;
+    private final MagnataRecorder recorder = new MagnataRecorder();
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
 
     private boolean granted(String permission) {
         return ContextCompat.checkSelfPermission(getContext(), permission)
@@ -220,129 +220,109 @@ public class MagnataNativePlugin extends Plugin {
     }
 
     // ---------- Escuta nativa dentro do app ----------
+    // Grava o microfone no app e o servidor transcreve: o
+    // SpeechRecognizer do A06 devolvia erro 9 (permissão) mesmo com
+    // microfone aceito (29/12/2026). Um dono do microfone por vez:
+    // quem grava aqui é o painel; o voando só grava fora do app.
 
-    private void emitSpeech(String type, String transcript, String error) {
+    private void emitSpeech(String type, String transcript, String error, String audioBase64) {
         JSObject event = new JSObject();
         event.put("type", type);
         if (transcript != null) event.put("transcript", transcript);
         if (error != null) event.put("error", error);
+        if (audioBase64 != null) event.put("audioBase64", audioBase64);
         notifyListeners("magnataSpeech", event);
     }
 
-    private String firstResult(Bundle results) {
-        ArrayList<String> heard = results == null ? null
-            : results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-        return heard == null || heard.isEmpty() ? "" : heard.get(0).trim();
-    }
-
-    private SpeechRecognizer recognizer() {
-        if (recognizer == null) {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(getContext());
-            recognizer.setRecognitionListener(new RecognitionListener() {
-                @Override public void onReadyForSpeech(Bundle p) {
-                    listening = true;
-                    emitSpeech("start", null, null);
-                }
-                @Override public void onBeginningOfSpeech() {}
-                @Override public void onRmsChanged(float v) {}
-                @Override public void onBufferReceived(byte[] b) {}
-                @Override public void onEndOfSpeech() {}
-                @Override public void onPartialResults(Bundle p) {
-                    String text = firstResult(p);
-                    if (!text.isEmpty()) emitSpeech("partial", text, null);
-                }
-                @Override public void onEvent(int t, Bundle p) {}
-                @Override public void onError(int error) {
-                    listening = false;
-                    // Código exato, sem traduzir para "sem permissão"
-                    // quando não é: 9 = microfone negado de verdade.
-                    String code;
-                    switch (error) {
-                        case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
-                            code = "not-allowed"; break;
-                        case SpeechRecognizer.ERROR_NO_MATCH:
-                            code = "no-match"; break;
-                        case SpeechRecognizer.ERROR_SPEECH_TIMEOUT:
-                            code = "no-speech"; break;
-                        case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
-                            code = "busy"; break;
-                        case SpeechRecognizer.ERROR_NETWORK:
-                        case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
-                            code = "network"; break;
-                        case SpeechRecognizer.ERROR_AUDIO:
-                            code = "audio"; break;
-                        case SpeechRecognizer.ERROR_CLIENT:
-                            code = "client"; break;
-                        default:
-                            code = "erro-" + error; break;
-                    }
-                    emitSpeech("error", null, code);
-                }
-                @Override public void onResults(Bundle results) {
-                    listening = false;
-                    String text = firstResult(results);
-                    if (!text.isEmpty()) emitSpeech("final", text, null);
-                    emitSpeech("end", null, null);
-                }
-            });
-        }
-        return recognizer;
+    private void beginRecording() {
+        emitSpeech("start", null, null, null);
+        recorder.start(new MagnataRecorder.Callback() {
+            @Override public void onAudio(String wavBase64) {
+                main.post(() -> emitSpeech("audio", null, null, wavBase64));
+            }
+            @Override public void onSilence() {
+                main.post(() -> emitSpeech("end", null, null, null));
+            }
+            @Override public void onError(String code) {
+                main.post(() -> emitSpeech("error", null, code, null));
+            }
+        });
     }
 
     @PluginMethod
     public void startListening(PluginCall call) {
         main.post(() -> {
+            if (recorder.isRecording()) {
+                call.resolve();
+                return;
+            }
             if (!granted(Manifest.permission.RECORD_AUDIO)) {
-                emitSpeech("error", null, "not-allowed");
-                call.resolve();
+                // Diálogo do Android na hora, sem mandar caçar linha
+                // embaixo: aceitou, já começa a ouvir.
+                requestPermissionForAlias("microphone", call, "microphoneAnswered");
                 return;
             }
-            if (!SpeechRecognizer.isRecognitionAvailable(getContext())) {
-                emitSpeech("error", null, "service-not-allowed");
-                call.resolve();
-                return;
-            }
-            if (listening) {
-                call.resolve();
-                return;
-            }
-            Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR");
-            intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
-            // Espera concluir: silêncio maior antes de fechar a fala
-            // (o painel ainda segura ~2s antes de enviar).
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2000);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2000);
-            intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500);
-            try {
-                listening = true;
-                recognizer().startListening(intent);
-            } catch (Exception e) {
-                listening = false;
-                emitSpeech("error", null, "busy");
-            }
+            beginRecording();
             call.resolve();
         });
     }
 
+    @PermissionCallback
+    private void microphoneAnswered(PluginCall call) {
+        if (granted(Manifest.permission.RECORD_AUDIO)) {
+            beginRecording();
+        } else {
+            emitSpeech("error", null, "not-allowed", null);
+        }
+        call.resolve();
+    }
+
     @PluginMethod
     public void stopListening(PluginCall call) {
+        recorder.cancel();
+        call.resolve();
+    }
+
+    // Voz reserva do Android (pt-BR, grave, 1,2x) quando a voz do
+    // servidor falhar: resposta falada nunca some em silêncio.
+    @PluginMethod
+    public void speakText(PluginCall call) {
+        String text = call.getString("text", "");
         main.post(() -> {
-            listening = false;
-            if (recognizer != null) {
-                try { recognizer.cancel(); } catch (Exception ignored) {}
+            if (text == null || text.trim().isEmpty()) {
+                call.reject("texto vazio");
+                return;
             }
-            call.resolve();
+            Runnable speak = () -> {
+                tts.setLanguage(new Locale("pt", "BR"));
+                tts.setPitch(0.75f);
+                tts.setSpeechRate(1.2f);
+                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                    @Override public void onStart(String id) {}
+                    @Override public void onDone(String id) { call.resolve(); }
+                    @Override public void onError(String id) { call.reject("tts-erro"); }
+                });
+                int result = tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "magnata");
+                if (result == TextToSpeech.ERROR) call.reject("tts-erro");
+            };
+            if (ttsReady && tts != null) {
+                speak.run();
+            } else {
+                tts = new TextToSpeech(getContext(), status -> {
+                    ttsReady = status == TextToSpeech.SUCCESS;
+                    if (ttsReady) main.post(speak);
+                    else call.reject("tts-indisponivel");
+                });
+            }
         });
     }
 
     @Override
     protected void handleOnDestroy() {
-        if (recognizer != null) {
-            try { recognizer.destroy(); } catch (Exception ignored) {}
-            recognizer = null;
+        recorder.cancel();
+        if (tts != null) {
+            try { tts.stop(); tts.shutdown(); } catch (Exception ignored) {}
+            tts = null;
         }
         super.handleOnDestroy();
     }
