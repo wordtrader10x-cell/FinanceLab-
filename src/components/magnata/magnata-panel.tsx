@@ -12,6 +12,7 @@ import {
   panelCommandReply,
   parsePanelCommand,
   parsePhoneCommand,
+  parseAlarmAnswer,
   phoneCommandCode,
   phoneCommandLabel,
   looksLikeUnclearCommand,
@@ -153,6 +154,10 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   );
   // Escuta duvidosa aguardando "sim" para executar a ordem ouvida.
   const pendingConfirmRef = useRef<string | null>(null);
+  // Despertador sem hora: pergunta feita, aguardando a hora falada
+  // (v19: sem guardar a pendência, a resposta "sete" caía no cérebro
+  // e nenhum alarme era criado).
+  const alarmPendingRef = useRef(false);
   const lowConfidenceRef = useRef(false);
   const [voiceOn, setVoiceOn] = useState(
     () => typeof window === "undefined" || window.localStorage.getItem("magnata-voice") !== "off",
@@ -267,12 +272,26 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
       audioRef.current = audio;
       let done = false;
+      // Trava de segurança (v19: "responde por uns instantes e
+      // para"): se o WebView não disparar o fim do áudio, a escuta
+      // retoma mesmo assim em vez de a conversa morrer calada.
+      const safety = window.setTimeout(() => finish(true), 45_000);
       const finish = (ok: boolean) => {
         if (done || seq !== speakSeqRef.current) return;
         done = true;
+        window.clearTimeout(safety);
         setSpeaking(false);
         if (!ok) onFailure?.();
         after?.();
+      };
+      audio.onloadedmetadata = () => {
+        if (Number.isFinite(audio.duration) && audio.duration > 0) {
+          window.clearTimeout(safety);
+          window.setTimeout(
+            () => finish(true),
+            Math.min(45_000, (audio.duration / Math.max(rate, 0.5)) * 1000 + 3_000),
+          );
+        }
       };
       audio.onplay = () => setSpeaking(true);
       audio.onended = () => finish(true);
@@ -596,6 +615,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
               .then((heard) => {
                 if (heard.error) {
                   lastListenErrorRef.current = heard.error;
+                  noteDiag({ error: heard.error, action: "escuta falhou, tentando de novo" });
                   apply({ type: "error", error: heard.error, at: Date.now() });
                   return;
                 }
@@ -611,6 +631,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
               })
               .catch(() => {
                 lastListenErrorRef.current = "transcricao-rede";
+                noteDiag({ error: "transcricao-rede", action: "escuta falhou, tentando de novo" });
                 apply({ type: "error", error: "transcricao-rede", at: Date.now() });
               });
             return;
@@ -1082,6 +1103,38 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       await finishLaunchNote(lowConfidenceReply(message, treatmentRef.current));
       return;
     }
+    // Resposta da hora do despertador (v19): "sete", "para as sete",
+    // "sete e meia" criam o alarme de verdade; "cancela" desiste.
+    if (alarmPendingRef.current && message && !attachment) {
+      if (launchDecision(message) === "cancel") {
+        alarmPendingRef.current = false;
+        busyRef.current = true;
+        setBusy(true);
+        stopListening();
+        showUserMessage(message);
+        noteDiag({ command: "ligar o despertador", action: "cancelado", error: "" });
+        await finishLaunchNote(`Certo, ${treatmentRef.current}, não liguei o despertador.`);
+        return;
+      }
+      const alarmTime = parseAlarmAnswer(message);
+      if (alarmTime) {
+        alarmPendingRef.current = false;
+        message = `liga o despertador para ${alarmTime.hour}:${String(alarmTime.minute).padStart(2, "0")}`;
+      } else if (!parsePhoneCommand(message)) {
+        // Não era hora nem ordem nova: pergunta de novo, curto.
+        busyRef.current = true;
+        setBusy(true);
+        stopListening();
+        showUserMessage(message);
+        noteDiag({ command: "ligar o despertador", action: "hora não entendida", error: message });
+        await finishLaunchNote(
+          `Não entendi a hora, ${treatmentRef.current}. Para que horas eu ligo o despertador?`,
+        );
+        return;
+      } else {
+        alarmPendingRef.current = false;
+      }
+    }
     // Ligação de verdade: com proposta pendente, "confirma"/"cancela"
     // falado ou digitado executa aqui no painel — não vai ao cérebro
     // (que antes respondia dizendo que lançou, sem gravar nada).
@@ -1166,6 +1219,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         stopListening();
         showUserMessage(message);
         if (phoneCommand.type === "alarme-sem-hora") {
+          alarmPendingRef.current = true;
           noteDiag({ command: phoneCommandLabel(phoneCommand), action: "perguntou a hora", error: "" });
           await finishLaunchNote(`Para que horas eu ligo o despertador, ${treatmentRef.current}?`);
           return;

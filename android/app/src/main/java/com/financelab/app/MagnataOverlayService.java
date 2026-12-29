@@ -281,19 +281,24 @@ public class MagnataOverlayService extends Service {
         // A06 devolvia erro 9 com microfone aceito, 29/12/2026).
         recorder.start(new MagnataRecorder.Callback() {
             @Override public void onAudio(String wavBase64) {
+                silenceCycles = 0;
                 if (callActive) askServerAudio(wavBase64);
             }
             @Override public void onSilence() {
                 if (!callActive || speaking) return;
+                // v19 (Paulo: "responde por uns instantes e para"):
+                // silêncio NÃO encerra a conversa. Segue ouvindo até
+                // ele tocar para encerrar ou mandar desligar.
                 silenceCycles++;
-                if (silenceCycles >= 6) {
-                    main.post(() -> endCall("Fiquei em silêncio por aqui. Toque no MAGNATA para falar de novo."));
-                    return;
-                }
                 main.postDelayed(() -> listen(), 400);
             }
             @Override public void onError(String code) {
-                main.post(() -> endCall("Não consegui ouvir agora (erro " + code + "). Toque no MAGNATA para tentar de novo."));
+                // Erro transitório de escuta também não derruba a
+                // conversa: registra o erro exato e tenta de novo.
+                MagnataPhoneControl.noteDiagnostic(
+                    MagnataOverlayService.this, "last_error", "escuta-" + code);
+                if (!callActive || speaking) return;
+                main.postDelayed(() -> listen(), 1500);
             }
         });
     }

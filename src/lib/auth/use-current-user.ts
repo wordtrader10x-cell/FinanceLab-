@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { authClient, authEnabled } from "./client";
 
 /** Normalized user shape used across the app, auth on or off. */
@@ -64,7 +64,7 @@ export function useCurrentUserState(): CurrentUserState {
 }
 
 function useSessionUserState(): CurrentUserState {
-  const { data, isPending } = authClient.useSession();
+  const { data, isPending, error } = authClient.useSession();
   const id = data?.user.id;
   const displayName = data?.user.name ?? null;
   const primaryEmail = data?.user.email ?? null;
@@ -73,7 +73,19 @@ function useSessionUserState(): CurrentUserState {
     () => (id ? { id, displayName, primaryEmail, profileImageUrl, isDevFallback: false } : null),
     [id, displayName, primaryEmail, profileImageUrl],
   );
-  return useMemo(() => ({ user, isPending }), [user, isPending]);
+  // Sair do app e voltar não desloga (Paulo, v18): se a conferência
+  // da sessão falhar por rede/servidor ao voltar, mantém quem já
+  // estava dentro em vez de jogar para a tela de entrar. Só uma
+  // resposta limpa "sem sessão" (sem erro) desloga de verdade.
+  const lastUserRef = useRef<AppUser | null>(null);
+  if (user) lastUserRef.current = user;
+  else if (!error && !isPending) lastUserRef.current = null;
+  const effectiveUser = user ?? (error ? lastUserRef.current : null);
+  const effectivePending = isPending || Boolean(error && !effectiveUser);
+  return useMemo(
+    () => ({ user: effectiveUser, isPending: effectivePending }),
+    [effectiveUser, effectivePending],
+  );
 }
 
 /**

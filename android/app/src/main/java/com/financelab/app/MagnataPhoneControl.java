@@ -100,6 +100,12 @@ final class MagnataPhoneControl {
             intent.putExtra(AlarmClock.EXTRA_MESSAGE, "MAGNATA");
             intent.putExtra(AlarmClock.EXTRA_SKIP_UI, true);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (intent.resolveActivity(context.getPackageManager()) == null) {
+                String reason = "nenhum relógio deste aparelho aceita criar despertador";
+                return new Result(false,
+                    "Não consegui ligar o despertador agora, senhor. Motivo: " + reason + ".",
+                    reason);
+            }
             context.startActivity(intent);
             return new Result(true,
                 String.format(Locale.ROOT, "Despertador ligado para %d:%02d, senhor.", hour, minute),
@@ -116,6 +122,15 @@ final class MagnataPhoneControl {
     /** Pacotes conhecidos; o resto procura pelo nome visível do app. */
     private static String knownPackage(Context context, String app) {
         String a = app.toLowerCase(Locale.ROOT);
+        // Google é o app de busca do Google, NUNCA a Play Store
+        // (v18: "abre o Google" abriu a Play Store porque "google"
+        // não estava no mapa e a busca por nome pegou o primeiro
+        // rótulo parcial, "Google Play Store").
+        if (a.contains("play store") || a.contains("loja de aplicativos")
+                || a.equals("play")) return "com.android.vending";
+        if (a.equals("google") || a.contains("busca do google")
+                || a.contains("google busca"))
+            return "com.google.android.googlequicksearchbox";
         if (a.contains("whatsapp") || a.contains("whats")) return "com.whatsapp";
         if (a.contains("instagram")) return "com.instagram.android";
         if (a.contains("youtube")) return "com.google.android.youtube";
@@ -151,7 +166,20 @@ final class MagnataPhoneControl {
                 intent = pkg != null
                     ? context.getPackageManager().getLaunchIntentForPackage(pkg)
                     : null;
-                if (intent == null) intent = launchIntentByLabel(context, app);
+                if (intent == null && pkg == null) {
+                    // Só app desconhecido procura pelo nome visível.
+                    // App conhecido sem intent = não instalado/sem
+                    // entrada: erro honesto, nunca abrir outro app
+                    // parecido (Play Store no lugar do Google, v18).
+                    intent = launchIntentByLabel(context, app);
+                }
+                if (intent == null
+                        && "com.google.android.googlequicksearchbox".equals(pkg)) {
+                    // Sem o app de busca do Google no aparelho, o
+                    // Chrome é o caminho do Google — nunca Play Store.
+                    intent = context.getPackageManager()
+                        .getLaunchIntentForPackage("com.android.chrome");
+                }
                 if (intent == null && "com.sec.android.app.clockpackage".equals(pkg)) {
                     intent = new Intent(AlarmClock.ACTION_SHOW_ALARMS);
                 }
@@ -181,14 +209,22 @@ final class MagnataPhoneControl {
             List<ResolveInfo> apps = pm.queryIntentActivities(main, 0);
             String wanted = normalizeLabel(app);
             ResolveInfo partial = null;
+            int partialLabelLength = Integer.MAX_VALUE;
             for (ResolveInfo info : apps) {
                 ApplicationInfo appInfo = info.activityInfo.applicationInfo;
                 String label = normalizeLabel(String.valueOf(pm.getApplicationLabel(appInfo)));
                 if (label.equals(wanted)) {
                     return pm.getLaunchIntentForPackage(appInfo.packageName);
                 }
-                if (partial == null && (label.contains(wanted) || wanted.contains(label))) {
+                // Parcial só por palavra inteira e o rótulo mais curto
+                // vence: "google" não pode casar "google play store"
+                // (v18 abriu a Play Store). Play Store só se pedida.
+                boolean playStore = "com.android.vending".equals(appInfo.packageName);
+                if (playStore && !wanted.contains("play")) continue;
+                boolean wordMatch = (" " + label + " ").contains(" " + wanted + " ");
+                if (wordMatch && label.length() < partialLabelLength) {
                     partial = info;
+                    partialLabelLength = label.length();
                 }
             }
             if (partial != null) {

@@ -20,6 +20,7 @@ public class MainActivity extends BridgeActivity {
         if (getBridge() != null && getBridge().getWebView() != null) {
             cookies.setAcceptThirdPartyCookies(getBridge().getWebView(), true);
             getBridge().getWebView().getSettings().setDomStorageEnabled(true);
+            getBridge().getWebView().getSettings().setDatabaseEnabled(true);
         }
     }
 
@@ -33,5 +34,14 @@ public class MainActivity extends BridgeActivity {
     public void onStop() {
         CookieManager.getInstance().flush();
         super.onStop();
+    }
+
+    @Override
+    public void onDestroy() {
+        // Sair do app não pode deslogar (Paulo, v18): o cookie de
+        // sessão vai para o disco também no fechamento, antes de o
+        // Android matar o processo.
+        CookieManager.getInstance().flush();
+        super.onDestroy();
     }
 }

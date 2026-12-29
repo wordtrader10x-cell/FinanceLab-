@@ -13,6 +13,7 @@ import {
   parseLaunchAmountCents,
   parsePanelCommand,
   parsePhoneCommand,
+  parseAlarmAnswer,
   phoneCommandCode,
   phoneCommandLabel,
   looksLikeUnclearCommand,
@@ -744,7 +745,16 @@ export async function handleNativeMagnata(
   // devolve o código; quem executa é o aparelho, que confirma
   // falando o resultado real ou o motivo exato da falha.
   if (!reply) {
-    const phone = parsePhoneCommand(data.message);
+    // Resposta da hora do despertador voando (v19): a pergunta ficou
+    // no histórico; "sete" agora cria o alarme de verdade no aparelho.
+    const lastAssistant = [...historyBefore].reverse().find((m) => m.role === "assistant");
+    const alarmAnswer =
+      lastAssistant && /Para que horas eu ligo o despertador/.test(lastAssistant.content)
+        ? parseAlarmAnswer(data.message)
+        : null;
+    const phone = alarmAnswer
+      ? { type: "alarme" as const, ...alarmAnswer }
+      : parsePhoneCommand(data.message);
     if (phone?.type === "alarme-sem-hora") {
       reply = `Para que horas eu ligo o despertador, ${treatment}?`;
     } else if (phone) {

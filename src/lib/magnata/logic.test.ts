@@ -62,6 +62,7 @@ import {
   parsePhoneCommand,
   phoneCommandCode,
   parseAlarmTime,
+  parseAlarmAnswer,
   looksLikeUnclearCommand,
   unclearCommandReply,
   lowConfidenceReply,
@@ -482,15 +483,18 @@ describe("MAGNATA — escuta sem interromper (Paulo, 28/12/2026)", () => {
     r = nextListeningAction(r.state, { type: "silence", at: LISTENING_SILENCE_MS });
     assert.deepEqual(r.action, { type: "send", transcript: "Fala comigo, magnata" });
   });
-  it("silêncio total repetido pede toque, sem ficar ouvindo para sempre", () => {
+  it("v19: silêncio/erro repetido NÃO para a conversa (responde e para, nunca mais)", () => {
     let s = freshListeningState();
-    let r = nextListeningAction(s, { type: "end", at: 0 });
-    assert.equal(r.action.type, "restart");
-    s = r.state;
-    r = nextListeningAction(s, { type: "end", at: 1 });
-    assert.equal(r.action.type, "restart");
-    r = nextListeningAction(r.state, { type: "timeout", at: 2 });
-    assert.equal(r.action.type, "ask-touch");
+    for (let i = 0; i < 10; i++) {
+      const r = nextListeningAction(s, { type: "end", at: i });
+      assert.equal(r.action.type, "restart");
+      s = r.state;
+    }
+    assert.equal(
+      nextListeningAction(s, { type: "error", error: "transcricao-rede" }).action.type,
+      "restart",
+    );
+    // Só microfone negado pede toque.
     assert.equal(
       nextListeningAction(freshListeningState(), { type: "error", error: "not-allowed" }).action.type,
       "ask-touch",
@@ -734,6 +738,18 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
     assert.deepEqual(parsePanelCommand("fecha"), { type: "close-qr" });
     assert.equal(panelCommandReply({ type: "close-qr" }, "senhor"), "Fechei a câmera, senhor.");
     assert.equal(looksLikeUnclearCommand("abro o negócio aí"), false);
+  });
+  it("v19: despertador sem hora pergunta e a resposta cria (sete etc.)", () => {
+    assert.deepEqual(parsePhoneCommand("liga o despertador"), { type: "alarme-sem-hora" });
+    assert.deepEqual(parseAlarmAnswer("sete"), { hour: 7, minute: 0 });
+    assert.deepEqual(parseAlarmAnswer("para as sete"), { hour: 7, minute: 0 });
+    assert.deepEqual(parseAlarmAnswer("sete e meia da manhã"), { hour: 7, minute: 30 });
+    assert.deepEqual(parseAlarmAnswer("7h30"), { hour: 7, minute: 30 });
+    assert.equal(parseAlarmAnswer("cancela"), null);
+    assert.deepEqual(parsePhoneCommand("liga o despertador para as sete"),
+      { type: "alarme", hour: 7, minute: 0 });
+    assert.deepEqual(parsePhoneCommand("abre o Google"), { type: "abrir-app", app: "google" });
+    assert.deepEqual(parsePhoneCommand("abre a Play Store"), { type: "abrir-app", app: "play store" });
   });
   it("v17: valor falado por extenso, nunca dígito a dígito", () => {
     assert.equal(moneyInWords(450_000), "quatro mil e quinhentos reais");

@@ -159,6 +159,18 @@ export function parseAlarmTime(text: string): { hour: number; minute: number } |
   return { hour, minute };
 }
 
+/**
+ * Resposta à pergunta "Para que horas eu ligo o despertador?"
+ * (v19: a pergunta existia mas a resposta "sete" caía no cérebro e
+ * nada era criado). Só vale como resposta curta de hora.
+ */
+export function parseAlarmAnswer(text: string): { hour: number; minute: number } | null {
+  const t = normalize(correctTranscript(text)).replace(/[.!?]+$/g, "").trim();
+  if (!t || t.split(/\s+/).length > 8) return null;
+  if (/\b(cancela|cancelar|nao|desiste|esquece)\b/.test(t)) return null;
+  return parseAlarmTime(t);
+}
+
 export function parsePhoneCommand(text: string): PhoneCommand | null {
   const t = normalize(correctTranscript(text)).replace(/[.!?]+$/g, "").trim();
   if (/^(o que|qual|como|por ?que|quando|onde|quem)\b/.test(t)) return null;
@@ -1586,10 +1598,14 @@ export function nextListeningAction(
     return { state, action: event.type === "silence" ? { type: "wait" } : { type: "restart" } };
   }
   if (event.type === "silence") return { state, action: { type: "wait" } };
-  // Sem fala nenhuma: conta ciclo e, no limite, pede toque.
+  // Sem fala nenhuma ou erro transitório: continua ouvindo (v19,
+  // Paulo: "responde por uns instantes e para"). Antes, 3 ciclos de
+  // silêncio/erro pediam toque e a escuta morria no meio da ligação.
+  // Só microfone negado para a escuta (acima); o resto reinicia até
+  // ele mandar desligar.
   const silentCycles = state.silentCycles + 1;
   return {
     state: { ...freshListeningState(silentCycles) },
-    action: silentCycles >= MAX_SILENT_CYCLES ? { type: "ask-touch" } : { type: "restart" },
+    action: { type: "restart" },
   };
 }
