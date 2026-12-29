@@ -827,6 +827,38 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
     assert.equal(looksLikeUnclearCommand("quanto sobra esse mês?"), false);
     assert.match(unclearCommandReply("Ative o despertador", "senhor"), /não entendi a ordem/);
   });
+  it("v23: todos os comandos que o Paulo já deu executam", () => {
+    assert.deepEqual(parsePhoneCommand("abre o Google"), { type: "abrir-app", app: "google" });
+    assert.deepEqual(parsePhoneCommand("abre o YouTube"), { type: "abrir-app", app: "youtube" });
+    assert.deepEqual(parsePhoneCommand("Configurar despertador para as 06h da manhã"),
+      { type: "alarme", hour: 6, minute: 0 });
+    assert.deepEqual(parsePhoneCommand("Ative o despertador para as 07h"),
+      { type: "alarme", hour: 7, minute: 0 });
+    assert.equal(parseLaunchIntent("lança uma entrada de três mil reais")?.amountCents, 300_000);
+    for (const phrase of [
+      "lança uma entrada de 400",
+      "lançar uma entrada de 400",
+      "lance uma entrada de 400",
+      "lanço uma entrada de 400",
+      "lança uma entrada de quatrocentos",
+      "lança 400 de entrada",
+      "registra uma entrada de 400 reais",
+      "anota uma entrada de 400",
+    ]) {
+      const launch = parseLaunchIntent(phrase);
+      assert.equal(launch?.kind, "income", phrase);
+      assert.equal(launch?.amountCents, 40_000, phrase);
+      assert.equal(launch?.direct, true, phrase);
+    }
+    assert.match(launchRecordedReply(parseLaunchIntent("lança uma entrada de 400")!, "senhor", 460_000),
+      /entrada de R\$\s400,00/);
+    assert.deepEqual(parseGoalCommand("altera a meta para três mil"), { amountCents: 300_000 });
+    assert.deepEqual(parseFiadoCommand("coloca na caderneta o Zé, trezentos reais, fiado"),
+      { debtorName: "Zé", amountCents: 30_000, kind: "fiado" });
+    assert.deepEqual(parsePanelCommand("abre o QR Code"), { type: "open-qr" });
+    assert.deepEqual(parsePanelCommand("fecha o QR Code"), { type: "close-qr" });
+    assert.deepEqual(parsePhoneCommand("abre meu menu de ferramentas"), { type: "menu-apps" });
+  });
   it("v19: frase exata do print cria despertador (configurar 06h)", () => {
     assert.deepEqual(parsePhoneCommand("Configurar despertador para as 06h da manhã"),
       { type: "alarme", hour: 6, minute: 0 });

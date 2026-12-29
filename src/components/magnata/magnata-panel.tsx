@@ -348,7 +348,12 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         );
         after?.();
       };
-      magnataSpeak({ data: { text } })
+      Promise.race([
+        magnataSpeak({ data: { text } }),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error("voz-tempo-esgotado")), 20_000),
+        ),
+      ])
         .then((result) => {
           if (result.voiceFailed || result.audiosBase64.length === 0) {
             fail();
@@ -630,7 +635,12 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
             window.clearTimeout(watchdogRef.current);
             noteDiag({ action: "transcrevendo o que ouvi…", error: "" });
             // Servidor transcreve a fala gravada no app.
-            void magnataTranscribe({ data: { audioBase64: event.audioBase64 } })
+            void Promise.race([
+              magnataTranscribe({ data: { audioBase64: event.audioBase64 } }),
+              new Promise<never>((_, reject) =>
+                window.setTimeout(() => reject(new Error("transcricao-tempo-esgotado")), 30_000),
+              ),
+            ])
               .then((heard) => {
                 if (heard.error) {
                   lastListenErrorRef.current = heard.error;
@@ -837,21 +847,20 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
 
   /** Grava no histórico (servidor) e na tela; falha de histórico não apaga o fato. */
   async function appendHistory(role: "user" | "assistant", content: string) {
-    try {
-      const saved = await recordMagnataNote({ data: { content, role } });
-      setMessages((prev) => [...prev, saved]);
-    } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `note-${Date.now()}-${role}`,
-          role,
-          content,
-          attachmentName: null,
-          createdAt: new Date().toISOString(),
-        },
-      ]);
-    }
+    // v23 (Paulo: mandou lançar 400 e ele nem respondeu): a resposta
+    // aparece e fala JÁ; salvar no servidor é segundo plano. Servidor
+    // lento/fora nunca pode segurar a resposta nem travar o busy.
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `note-${Date.now()}-${role}`,
+        role,
+        content,
+        attachmentName: null,
+        createdAt: new Date().toISOString(),
+      },
+    ]);
+    void recordMagnataNote({ data: { content, role } }).catch(() => undefined);
   }
 
   function showUserMessage(content: string) {
@@ -898,7 +907,18 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       note: proposalToRecord.note,
       date: defaultDateForMonth(month),
     };
-    const { id, balanceCents: newBalance, synced } = onConfirmLaunch(draft);
+    let recorded: ReturnType<typeof onConfirmLaunch>;
+    try {
+      recorded = onConfirmLaunch(draft);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "erro desconhecido";
+      noteDiag({ command: "lançamento", action: "não executou", error: reason });
+      await finishLaunchNote(
+        `Não consegui lançar agora, ${treatmentRef.current}. Motivo: ${reason}. Nada foi gravado.`,
+      );
+      return;
+    }
+    const { id, balanceCents: newBalance, synced } = recorded;
     lastActionRef.current = `lançou ${proposalToRecord.kind === "income" ? "entrada" : "saída"} de ${formatBRL(proposalToRecord.amountCents)} em ${proposalToRecord.note}`;
     noteDiag({ command: lastActionRef.current, action: "lançamento gravado no painel", error: "" });
     lastLaunchRef.current = { id, proposal: proposalToRecord, draft };
@@ -926,7 +946,18 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     goalClarificationRef.current = false;
     setAttachment(null);
     showUserMessage(userMessage);
-    const { balanceCents: currentBalance, synced } = onSetGoal(amountCents);
+    let goalResult: ReturnType<typeof onSetGoal>;
+    try {
+      goalResult = onSetGoal(amountCents);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : "erro desconhecido";
+      noteDiag({ command: "meta", action: "não executou", error: reason });
+      await finishLaunchNote(
+        `Não consegui alterar a meta agora, ${treatmentRef.current}. Motivo: ${reason}. Nada foi alterado.`,
+      );
+      return;
+    }
+    const { balanceCents: currentBalance, synced } = goalResult;
     lastActionRef.current = `alterou a meta para ${formatBRL(amountCents)}`;
     noteDiag({ command: lastActionRef.current, action: "meta gravada no painel", error: "" });
     const syncResult = await Promise.race([
@@ -1066,7 +1097,13 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
 
   async function send(raw?: string) {
     let message = correctTranscript((raw ?? input).trim());
-    if ((!message && !attachment) || busyRef.current) return;
+    if (!message && !attachment) return;
+    if (busyRef.current) {
+      // Ouvido nunca some calado (v23): mostra o que ouviu e o estado.
+      noteDiag({ heard: message, command: "aguardando", action: "processando a ordem anterior", error: "" });
+      if (message) showUserMessage(message);
+      return;
+    }
     setDiag((prev) => ({ heard: message, command: "processando…", action: "aguardando", error: "", source: prev.source }));
     // Confirmação de escuta duvidosa (v16): "sim" executa a ordem
     // ouvida; "não" não executa nada. Ordem nova substitui a pendente.
@@ -1242,9 +1279,14 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
           return;
         }
         try {
-          const result = await magnataNative.runPhoneCommand({
-            command: phoneCommandCode(phoneCommand),
-          });
+          const result = await Promise.race([
+            magnataNative.runPhoneCommand({
+              command: phoneCommandCode(phoneCommand),
+            }),
+            new Promise<never>((_, reject) =>
+              window.setTimeout(() => reject(new Error("celular-tempo-esgotado")), 15_000),
+            ),
+          ]);
           lastActionRef.current = result.reply;
           noteDiag({
             action: result.done ? result.reply : "não executou",
@@ -1363,7 +1405,8 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     const sentAttachment = attachment;
     setAttachment(null);
     try {
-      const reply = await magnataChat({
+      const reply = await Promise.race([
+        magnataChat({
         data: {
           message,
           month,
@@ -1384,7 +1427,11 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
           attachmentName: sentAttachment?.name,
           attachmentDataUrl: sentAttachment?.dataUrl,
         },
-      });
+        }),
+        new Promise<never>((_, reject) =>
+          window.setTimeout(() => reject(new Error("resposta-tempo-esgotado")), 35_000),
+        ),
+      ]);
       setTreatment(reply.treatment);
       setMessages((prev) => [
         ...prev.filter((m) => m.id !== optimistic.id),
