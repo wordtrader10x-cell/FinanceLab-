@@ -238,7 +238,7 @@ export const loadMagnata = createServerFn({ method: "GET" })
       treatment,
       summary,
       loja,
-      alert: proactiveAlert(summary, loja, treatment),
+      alert: null, // v19: sem aviso automático não solicitado (Paulo reclamou); aviso só quando ele pergunta
       brainConfigured: Boolean(process.env.MAGNATA_API_KEY?.trim()),
     };
   });
@@ -285,13 +285,21 @@ async function askBrain(params: {
   attachmentDataUrl?: string;
   screen?: ScreenContext;
   loja?: LojaContext;
+  diag?: { error?: string };
 }): Promise<string | null> {
   const apiKey = process.env.MAGNATA_API_KEY?.trim();
   if (!apiKey) return null;
   const { history, message, summary, treatment, attachmentDataUrl, screen, loja } = params;
-  const model = attachmentDataUrl
-    ? process.env.MAGNATA_VISION_MODEL?.trim() || "qwen/qwen3.8-27b"
-    : process.env.MAGNATA_MODEL?.trim() || "openai/gpt-oss-120b";
+  // Visão (v19, print do Paulo: "Descreva a imagem" -> não leu): o
+  // modelo estava com nome que não existe na Groq (qwen3.8-27b).
+  // Atual documentado: qwen/qwen3.6-27b; reserva Llama 4 Scout.
+  // Se um falhar, tenta o outro antes de dizer que não leu.
+  const models = attachmentDataUrl
+    ? [
+        process.env.MAGNATA_VISION_MODEL?.trim() || "qwen/qwen3.6-27b",
+        "meta-llama/llama-4-scout-17b-16e-instruct",
+      ]
+    : [process.env.MAGNATA_MODEL?.trim() || "openai/gpt-oss-120b"];
 
   const system = [
     "Você é o MAGNATA, assistente do FinanceLab, mordomo calmo e direto. Responda em português brasileiro chamando o usuário de " + treatment + ". BREVIDADE DURA (Paulo: não para de falar e repete dados não solicitados): no máximo 2 frases curtas, só o que foi perguntado. Nunca despeje entradas, saídas, sobra ou meta se ele não perguntou por dinheiro; nunca repita informação já dita nesta conversa; confirmação de ação é uma frase só.",
@@ -320,34 +328,52 @@ async function askBrain(params: {
       ]
     : message;
 
-  try {
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model,
-        // v16: cérebro só conversa (ação é determinística); frio e
-        // com raciocínio curto para não delirar nem demorar.
-        temperature: 0.1,
-        reasoning_effort: "low",
-        max_tokens: 160,
-        messages: [
-          { role: "system", content: system },
-          ...sanitizeHistory(history).slice(-8).map((m) => ({ role: m.role, content: m.content })),
-          { role: "user", content: userContent },
-        ],
-      }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) return null;
-    const json = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-    };
-    const text = json.choices?.[0]?.message?.content?.trim();
-    return text || null;
-  } catch {
-    return null;
+  for (const model of models) {
+    try {
+      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model,
+          // v16: cérebro só conversa (ação é determinística); frio e
+          // com raciocínio curto para não delirar nem demorar.
+          temperature: 0,
+          ...(model.startsWith("openai/") ? { reasoning_effort: "low" } : {}),
+          max_tokens: attachmentDataUrl ? 400 : 120,
+          messages: [
+            { role: "system", content: system },
+            ...sanitizeHistory(history).slice(-8).map((m) => ({ role: m.role, content: m.content })),
+            { role: "user", content: userContent },
+          ],
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        // Erro real no diagnóstico/log (sem chave, sem conversa):
+        // antes caía em silêncio e ninguém sabia o motivo.
+        let code = "";
+        try {
+          const err = (await response.json()) as { error?: { code?: string; message?: string } };
+          code = err.error?.code || (err.error?.message ?? "").slice(0, 80);
+        } catch { /* corpo não-JSON */ }
+        const reason = `visao-http-${response.status}${code ? `-${code}` : ""}-${model}`;
+        if (params.diag) params.diag.error = reason;
+        console.error("[magnata] brain falhou:", reason);
+        continue;
+      }
+      const json = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const text = json.choices?.[0]?.message?.content?.trim();
+      if (text) return text;
+      if (params.diag) params.diag.error = `visao-vazia-${model}`;
+    } catch (error) {
+      const reason = `visao-rede-${error instanceof Error ? error.name : "erro"}-${model}`;
+      if (params.diag) params.diag.error = reason;
+      console.error("[magnata] brain falhou:", reason);
+    }
   }
+  return null;
 }
 
 export type MagnataReply = {
@@ -357,6 +383,7 @@ export type MagnataReply = {
   summary: FinanceSummary;
   proposal: LaunchProposal | null;
   brainConfigured: boolean;
+  brainError?: string;
 };
 
 export const magnataChat = createServerFn({ method: "POST" })
@@ -391,6 +418,7 @@ export const magnataChat = createServerFn({ method: "POST" })
 
     let reply: string | null = null;
     let proposal: LaunchProposal | null = null;
+    const brainDiag: { error?: string } = {};
 
     const wanted = treatmentRequest(data.message);
     if (wanted) {
@@ -412,6 +440,7 @@ export const magnataChat = createServerFn({ method: "POST" })
         attachmentDataUrl: data.attachmentDataUrl,
         screen,
         loja,
+        diag: brainDiag,
       });
       if (!reply) {
         reply = `Não consegui ler essa imagem agora, ${treatment} — não vou fingir que li. Tente de novo em instantes, ou me diga o que é.`;
@@ -545,11 +574,11 @@ export const magnataChat = createServerFn({ method: "POST" })
     if (inventedMoneyCents(reply, allowedCents) !== null || claimsPanelAction(reply)) {
       reply =
         financeAnswer(data.message, summary, treatment) ??
-        `Não vou inventar, ${treatment}. Neste mês entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. Repete a ordem curta que eu executo na hora.`;
+        unclearCommandReply(data.message, treatment);
     }
 
     const assistantMessage = await appendMessage(userId, "assistant", reply);
-    return { userMessage, assistantMessage, treatment, summary, proposal, brainConfigured };
+    return { userMessage, assistantMessage, treatment, summary, proposal, brainConfigured, brainError: brainDiag.error };
   });
 
 /**
@@ -816,7 +845,7 @@ export async function handleNativeMagnata(
   ) {
     reply =
       financeAnswer(data.message, summary, treatment) ??
-      `Não vou inventar, ${treatment}. Repete a ordem curta que eu executo na hora.`;
+      unclearCommandReply(data.message, treatment);
   }
 
   await appendMessage(userId, "assistant", reply);

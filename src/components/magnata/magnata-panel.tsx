@@ -216,8 +216,8 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         setMessages(data.history);
         setTreatment(data.treatment);
         window.localStorage.setItem("magnata-treatment", data.treatment);
-        setAlert(data.alert);
-        alertRef.current = data.alert;
+        setAlert(null);
+        alertRef.current = null;
       })
       .catch(() => {
         /* Sem mensagem técnica/vermelha para o cliente: conversa segue. */
@@ -728,16 +728,9 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         settled = true;
         setSpeaking(false);
         listeningSessionRef.current = freshListeningState();
-        const todayKey = `magnata-alert-${new Date().toISOString().slice(0, 10)}`;
-        const extra =
-          alertRef.current && window.localStorage.getItem(todayKey) !== "1" ? alertRef.current : null;
-        if (extra) {
-          window.localStorage.setItem(todayKey, "1");
-          alertSpokenRef.current = true;
-          speak(extra, () => startListeningRef.current());
-        } else {
-          startListeningRef.current();
-        }
+        // v19: nenhum aviso automático depois da saudação (Paulo:
+        // dado não solicitado repetido). Só responde o que ele pedir.
+        startListeningRef.current();
       };
       audio.onerror = fail;
       // Abriu, já fala: tenta na hora (arquivo dentro do app, sem servidor).
@@ -808,16 +801,6 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     };
   }, [greetByVoice]);
 
-  // Alerta que chega depois da saudação também é falado (1x/dia).
-  useEffect(() => {
-    if (!alert || !greeted || alertSpokenRef.current || modeRef.current === "texto") return;
-    const todayKey = `magnata-alert-${new Date().toISOString().slice(0, 10)}`;
-    if (window.localStorage.getItem(todayKey) === "1") return;
-    alertSpokenRef.current = true;
-    window.localStorage.setItem(todayKey, "1");
-    const timer = window.setTimeout(() => speak(alert, () => startListeningRef.current()), 1200);
-    return () => window.clearTimeout(timer);
-  }, [alert, greeted, speak]);
 
   function stopSpeaking() {
     speakSeqRef.current += 1;
@@ -1384,6 +1367,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       // Proposta nova substitui a pendente; sem proposta nova, a
       // pendente continua esperando o "confirma" falado ou o toque.
       if (reply.proposal) setProposal(reply.proposal);
+      if (reply.brainError) noteDiag({ error: reply.brainError });
       speak(reply.assistantMessage.content, () => startListeningRef.current());
     } catch {
       setMessages((prev) => [
@@ -1506,7 +1490,6 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
           </span>
         </button>
 
-        {alert ? <p className="text-center text-sm text-accent">{alert}</p> : null}
 
         <div className="flex items-center justify-center gap-2">
           <div className="flex gap-1" role="group" aria-label="Como o MAGNATA lhe trata">

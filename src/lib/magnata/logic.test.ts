@@ -751,6 +751,26 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
     assert.deepEqual(parsePhoneCommand("abre o Google"), { type: "abrir-app", app: "google" });
     assert.deepEqual(parsePhoneCommand("abre a Play Store"), { type: "abrir-app", app: "play store" });
   });
+  it("v19: frase exata do print cria despertador (configurar 06h)", () => {
+    assert.deepEqual(parsePhoneCommand("Configurar despertador para as 06h da manhã"),
+      { type: "alarme", hour: 6, minute: 0 });
+    assert.deepEqual(parsePhoneCommand("cria um alarme para as seis da manhã"),
+      { type: "alarme", hour: 6, minute: 0 });
+    assert.deepEqual(parsePhoneCommand("define o despertador para 6 horas"),
+      { type: "alarme", hour: 6, minute: 0 });
+    assert.deepEqual(parsePhoneCommand("programa o alarme para as 06:30"),
+      { type: "alarme", hour: 6, minute: 30 });
+    assert.deepEqual(parsePhoneCommand("configurar despertador"),
+      { type: "alarme-sem-hora" });
+  });
+  it("v19: anti-delírio pega número inventado e ação fingida", () => {
+    assert.equal(inventedMoneyCents("Você tem 9999 reais, senhor.", [700_000]), 999_900);
+    assert.equal(inventedMoneyCents("Sobram R$ 7.000,00, senhor.", [700_000]), null);
+    assert.equal(claimsPanelAction("Abri o Google, senhor."), true);
+    assert.equal(claimsPanelAction("Despertador ligado para sete, senhor."), true);
+    assert.equal(claimsPanelAction("Não abri nada ainda, senhor."), false);
+    assert.match(unclearCommandReply("abre o negócio", "senhor"), /Ouvi "abre o negócio".*não executei nada/i);
+  });
   it("v17: valor falado por extenso, nunca dígito a dígito", () => {
     assert.equal(moneyInWords(450_000), "quatro mil e quinhentos reais");
     assert.equal(moneyInWords(300_000), "três mil reais");

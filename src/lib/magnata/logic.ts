@@ -175,7 +175,7 @@ export function parsePhoneCommand(text: string): PhoneCommand | null {
   const t = normalize(correctTranscript(text)).replace(/[.!?]+$/g, "").trim();
   if (/^(o que|qual|como|por ?que|quando|onde|quem)\b/.test(t)) return null;
   const order =
-    /\b(abre|abro|abrir|abra|liga|ligo|ligar|inicia|inicio|iniciar|coloca|coloco|colocar|poe|manda|vai|volta|voltar|toca|tocar|clica|clicar|aperta|apertar|rola|rolar|desce|descer|sobe|subir|mostra|mostrar|executa|executar|faz|fazer)\b/.test(t);
+    /\b(abre|abro|abrir|abra|liga|ligo|ligar|inicia|inicio|iniciar|coloca|coloco|colocar|poe|manda|vai|volta|voltar|toca|tocar|clica|clicar|aperta|apertar|rola|rolar|desce|descer|sobe|subir|mostra|mostrar|executa|executar|faz|fazer|configura|configurar|cria|criar|define|definir|programa|programar|agenda|agendar|ativa|ativar|acorda|acordar)\b/.test(t);
   if (/\b(despertador|alarme)\b/.test(t) && order) {
     const time = parseAlarmTime(t);
     return time ? { type: "alarme", ...time } : { type: "alarme-sem-hora" };
@@ -257,7 +257,7 @@ export function phoneCommandLabel(command: PhoneCommand): string {
 export function looksLikeUnclearCommand(text: string): boolean {
   const t = normalize(correctTranscript(text));
   const orderVerb =
-    /\b(lanca|lancar|registra|anota|grava|coloca|abre|abro|abrir|abra|liga|ligo|ligar|altera|muda|executa|manda|faz|toca|clica|rola|volta|mostra|inicia|inicio)\b/.test(t);
+    /\b(lanca|lancar|registra|anota|grava|coloca|abre|abro|abrir|abra|liga|ligo|ligar|altera|muda|executa|manda|faz|toca|clica|rola|volta|mostra|inicia|inicio|configura|configurar|cria|criar|define|definir|programa|programar|agenda|agendar|ativa|ativar)\b/.test(t);
   const commandThing =
     /\b(entrada|saida|lancamento|meta|qr|camera|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|chrome|google|configuracoes|loja|estoque|painel|reais|centavos)\b/.test(t);
   return orderVerb && commandThing;
@@ -292,21 +292,33 @@ export function isLowConfidenceTranscription(
  */
 export function inventedMoneyCents(reply: string, allowedCents: number[]): number | null {
   const allowed = new Set(allowedCents.map((c) => Math.abs(Math.round(c))));
-  for (const match of reply.matchAll(/r\$\s*([\d.]+(?:,\d{1,2})?)/gi)) {
-    const cents = parseMoneyToCents(
-      /^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(match[1])
-        ? match[1].replace(/\./g, "")
-        : match[1],
-    );
-    if (cents !== null && !allowed.has(Math.abs(cents))) return cents;
+  // "R$ 4.500,00" e também "4500 reais" / "4.500 reais" sem o R$
+  // (v19: delírio continuava; número inventado de qualquer formato
+  // que não esteja nos dados reais cai fora).
+  const patterns = [
+    /r\$\s*([\d.]+(?:,\d{1,2})?)/gi,
+    /\b([\d.]+(?:,\d{1,2})?)\s*(?:reais|real)\b/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of reply.matchAll(pattern)) {
+      const cents = parseMoneyToCents(
+        /^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(match[1])
+          ? match[1].replace(/\./g, "")
+          : match[1],
+      );
+      if (cents !== null && cents !== 0 && !allowed.has(Math.abs(cents))) return cents;
+    }
   }
   return null;
 }
 
 /** Cérebro afirmando ação de tela que não executou ("abri a câmera"). */
 export function claimsPanelAction(text: string): boolean {
-  const t = normalize(text).replace(/\bnao (abri|mostrei|liguei|executei|toquei|controlei)\b[^.!?]*/g, "");
-  return /\b(abri|mostrei|liguei a camera|executei|toquei em|controlei a tela|ja abriu)\b/.test(t);
+  const t = normalize(text).replace(
+    /\bnao (abri|mostrei|liguei|executei|toquei|controlei|fechei|criei|voltei|rolei)\b[^.!?]*/g,
+    "",
+  );
+  return /\b(abri|mostrei|liguei|executei|toquei em|controlei|fechei|criei o alarme|despertador ligado|alarme criado|ja abriu|esta aberto|voltei para|rolei)\b/.test(t);
 }
 
 export function treatmentRequest(text: string): Treatment | null {
