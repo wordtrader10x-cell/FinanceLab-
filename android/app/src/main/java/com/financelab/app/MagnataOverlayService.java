@@ -290,10 +290,6 @@ public class MagnataOverlayService extends Service {
             @Override public void onAudio(String wavBase64, String source) {
                 MagnataPhoneControl.noteDiagnostic(
                     MagnataOverlayService.this, "mic_source_ok", source);
-                // Escuta funcionou: erro velho não fica no diagnóstico
-                // como se fosse de agora (v23, print 06:04).
-                MagnataPhoneControl.noteDiagnostic(
-                    MagnataOverlayService.this, "last_error", "");
                 silenceCycles = 0;
                 if (callActive) askServerAudio(wavBase64);
             }
@@ -416,6 +412,11 @@ public class MagnataOverlayService extends Service {
                     String dataUrl = "data:image/jpeg;base64,"
                         + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
                     reader.setOnImageAvailableListener(null, null);
+                    // v24: bitmaps de tela cheia sem reciclar estouram
+                    // a memória e o Android fecha o app com aviso de bug.
+                    if (scaled != cropped) scaled.recycle();
+                    if (cropped != bitmap) cropped.recycle();
+                    bitmap.recycle();
                     askServer(question, dataUrl);
                 } catch (Exception e) {
                     askServer(question, null);

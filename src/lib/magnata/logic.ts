@@ -311,11 +311,17 @@ export function looksLikeUnclearCommand(text: string): boolean {
   if (/^(o que|qual|quais|como|por ?que|quando|onde|quem|quanto|quantos|quantas)\b/.test(t)) return false;
   // v23: mesma varredura de conjugações dos parsers — frase com cara
   // de ordem nunca cai na resposta genérica nem no cérebro.
-  const orderVerb =
-    /\b(lanca|lanco|lancar|lance|registra|registro|registrar|registre|anota|anoto|anotar|anote|grava|gravo|gravar|grave|coloca|coloco|colocar|coloque|adiciona|adiciono|adicionar|adicione|abre|abro|abrir|abra|fecha|fecho|fechar|feche|liga|ligo|ligar|ligue|desliga|desligo|desligar|desligue|altera|altero|alterar|altere|muda|mudo|mudar|mude|troca|troco|trocar|troque|ajusta|ajusto|ajustar|ajuste|executa|executo|executar|execute|manda|mando|mandar|mande|faz|faco|fazer|faca|toca|toco|tocar|toque|clica|clico|clicar|clique|aperta|aperto|apertar|aperte|rola|rolo|rolar|role|desce|desco|descer|desca|sobe|subo|subir|suba|volta|volto|voltar|volte|mostra|mostro|mostrar|mostre|inicia|inicio|iniciar|inicie|configura|configuro|configurar|configure|cria|crio|criar|crie|define|defino|definir|defina|programa|programo|programar|programe|agenda|agendo|agendar|agende|ativa|ativo|ativar|ative|acorda|acordar|acorde|empresta|empresto|emprestar|empreste|zera|zero|zerar|zere|apaga|apago|apagar|apague|remove|removo|remover|remova|exclui|excluo|excluir|exclua|cancela|cancelo|cancelar|cancele|corrige|corrijo|corrigir|corrija|desfaz|desfaco|desfazer|desfaca|poe|ponho|ponha|usa|uso|usar|use|vai|vou|va)\b/.test(t);
+  const orderVerbRe =
+    /\b(lanca|lanco|lancar|lance|registra|registro|registrar|registre|anota|anoto|anotar|anote|grava|gravo|gravar|grave|coloca|coloco|colocar|coloque|adiciona|adiciono|adicionar|adicione|abre|abro|abrir|abra|fecha|fecho|fechar|feche|liga|ligo|ligar|ligue|desliga|desligo|desligar|desligue|altera|altero|alterar|altere|muda|mudo|mudar|mude|troca|troco|trocar|troque|ajusta|ajusto|ajustar|ajuste|executa|executo|executar|execute|manda|mando|mandar|mande|faz|faco|fazer|faca|toca|toco|tocar|toque|clica|clico|clicar|clique|aperta|aperto|apertar|aperte|rola|rolo|rolar|role|desce|desco|descer|desca|sobe|subo|subir|suba|volta|volto|voltar|volte|mostra|mostro|mostrar|mostre|inicia|inicio|iniciar|inicie|configura|configuro|configurar|configure|cria|crio|criar|crie|define|defino|definir|defina|programa|programo|programar|programe|agenda|agendo|agendar|agende|ativa|ativo|ativar|ative|acorda|acordar|acorde|empresta|empresto|emprestar|empreste|zera|zero|zerar|zere|apaga|apago|apagar|apague|remove|removo|remover|remova|exclui|excluo|excluir|exclua|cancela|cancelo|cancelar|cancele|corrige|corrijo|corrigir|corrija|desfaz|desfaco|desfazer|desfaca|poe|ponho|ponha|usa|uso|usar|use|vai|vou|va)\b/;
+  const orderVerb = orderVerbRe.test(t);
   const commandThing =
     /\b(entrada|saida|lancamento|meta|qr|camera|scanner|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|yotube|iutube|chrome|google|gugou|configuracoes|loja|estoque|painel|reais|centavos|aplicativo|app|tela|notificacoes|recentes|produto|produtos|orcamento|gmail|facebook|tiktok|shopee)\b/.test(t);
-  return orderVerb && commandThing;
+  // v24 (Paulo, manhã 29/12: "viajando na maionese"): ordem com verbo
+  // no início ou coisa de comando + número também NÃO vai ao cérebro,
+  // mesmo se a transcrição comer a outra metade da frase.
+  const startsWithOrder = new RegExp(`^${orderVerbRe.source.slice(2, -2)}\\b`).test(t);
+  const thingWithNumber = commandThing && /\d/.test(t);
+  return (orderVerb && commandThing) || startsWithOrder || thingWithNumber;
 }
 
 export function unclearCommandReply(heard: string, treatment: Treatment): string {
@@ -364,7 +370,51 @@ export function inventedMoneyCents(reply: string, allowedCents: number[]): numbe
       if (cents !== null && cents !== 0 && !allowed.has(Math.abs(cents))) return cents;
     }
   }
+  // v24: valor por extenso ("quatro mil e quinhentos reais") também
+  // é número — sem isto o cérebro inventava falando por extenso e a
+  // trava, que só via dígito, deixava passar.
+  const spelled = normalize(reply).matchAll(
+    /\b((?:[a-z]+\s+){0,7}?(?:mil|milhao|milhoes|reais|real))\b/g,
+  );
+  for (const match of spelled) {
+    if (!/\b(reais|real)\b/.test(match[1])) continue;
+    const cents = parseSpokenAmountCents(match[1]);
+    if (cents !== null && cents !== 0 && !allowed.has(Math.abs(cents))) return cents;
+  }
   return null;
+}
+
+/** O usuário perguntou de dinheiro/tela? Só então número entra. */
+export function asksAboutMoney(text: string): boolean {
+  const t = normalize(text);
+  return /(dinheiro|saldo|sobra|meta|entrada|saida|lancamento|reais|quanto|conta|orcamento|fiado|caderneta|loja|estoque|venda|lucro|tela|painel)/.test(t);
+}
+
+/**
+ * Trava final da resposta do cérebro (v24): no máximo 2 frases,
+ * sem despejar dinheiro que ele não pediu, sem ação afirmada sem
+ * executar e sem número inventado. Devolve null quando a resposta
+ * não presta — quem chama repete o que ouviu, curto.
+ */
+export function guardBrainReply(
+  reply: string,
+  userMessage: string,
+  allowedCents: number[],
+): string | null {
+  if (inventedMoneyCents(reply, allowedCents) !== null) return null;
+  if (claimsPanelAction(reply) || claimsLaunchRecorded(reply) || claimsGoalChanged(reply)) return null;
+  let sentences = reply
+    .replace(/\s+/g, " ")
+    .trim()
+    .split(/(?<=[.!?])\s+/)
+    .filter((s) => s.trim().length > 0);
+  if (!asksAboutMoney(userMessage)) {
+    sentences = sentences.filter(
+      (s) => !/(r\$|\breais\b|\bsobra\b|\bmeta\b|\bentradas?\b|\bsaidas?\b|\bsaldo\b)/i.test(normalize(s)),
+    );
+  }
+  const short = sentences.slice(0, 2).join(" ").trim();
+  return short.length >= 3 ? short : null;
 }
 
 /** Cérebro afirmando ação de tela que não executou ("abri a câmera"). */
@@ -373,7 +423,7 @@ export function claimsPanelAction(text: string): boolean {
     /\bnao (abri|mostrei|liguei|executei|toquei|controlei|fechei|criei|voltei|rolei)\b[^.!?]*/g,
     "",
   );
-  return /\b(abri|mostrei|liguei|executei|toquei em|controlei|fechei|criei o alarme|despertador ligado|alarme criado|ja abriu|esta aberto|voltei para|rolei)\b/.test(t);
+  return /\b(abri|abrindo|vou abrir|mostrei|mostrando|liguei|ligando|vou ligar|executei|executando|toquei em|controlei|controlando|fechei|fechando|criei o alarme|despertador (ligado|programado|ativado|configurado|criado)|alarme (criado|programado|ativado|ligado)|ja abriu|esta aberto|voltei para|rolei|programado para|agendado para)\b/.test(t);
 }
 
 export function treatmentRequest(text: string): Treatment | null {

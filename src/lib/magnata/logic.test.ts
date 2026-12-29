@@ -56,6 +56,8 @@ import {
   parsePanelCommand,
   panelCommandReply,
   inventedMoneyCents,
+  guardBrainReply,
+  asksAboutMoney,
   claimsPanelAction,
   phoneScreenAnswer,
   parseFiadoCommand,
@@ -738,7 +740,7 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
     assert.deepEqual(parsePanelCommand("sai da câmera"), { type: "close-qr" });
     assert.deepEqual(parsePanelCommand("fecha"), { type: "close-qr" });
     assert.equal(panelCommandReply({ type: "close-qr" }, "senhor"), "Fechei a câmera, senhor.");
-    assert.equal(looksLikeUnclearCommand("abro o negócio aí"), false);
+    assert.equal(looksLikeUnclearCommand("abro o negócio aí"), true); // v24: ordem não entendida repete o ouvido
   });
   it("v19: despertador sem hora pergunta e a resposta cria (sete etc.)", () => {
     assert.deepEqual(parsePhoneCommand("liga o despertador"), { type: "alarme-sem-hora" });
@@ -901,5 +903,26 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
     assert.equal(isLowConfidenceTranscription(-0.2, 0.1), false);
     assert.equal(isLowConfidenceTranscription(null, null), false);
     assert.match(lowConfidenceReply("lança entrada de trezentos", "senhor"), /É isso mesmo/);
+  });
+  it("v24: trava final segura delírio do cérebro", () => {
+    // valor inventado por extenso cai
+    assert.equal(guardBrainReply("Sobram quatro mil e quinhentos reais, senhor.", "e aí", [700_000]), null);
+    // promessa de ação cai
+    assert.equal(guardBrainReply("Vou abrir o Google agora, senhor.", "abre aí", []), null);
+    assert.equal(guardBrainReply("Despertador programado para sete, senhor.", "despertador", []), null);
+    // dinheiro não pedido é cortado, sobra só o pedido
+    assert.equal(
+      guardBrainReply("Estou ouvindo, senhor. A sobra é R$ 7.000,00 e a meta R$ 3.000,00.", "tá aí?", [700_000, 300_000]),
+      "Estou ouvindo, senhor.",
+    );
+    // no máximo 2 frases
+    assert.equal(guardBrainReply("Um. Dois. Três. Quatro.", "oi", []), "Um. Dois.");
+    // número real quando ele perguntou passa
+    assert.match(guardBrainReply("Sobram R$ 7.000,00, senhor.", "quanto sobra?", [700_000]) ?? "", /7\.000/);
+    assert.equal(asksAboutMoney("quanto sobra?"), true);
+    assert.equal(asksAboutMoney("tá aí?"), false);
+    // ordem com verbo no início não vai ao cérebro
+    assert.equal(looksLikeUnclearCommand("executa isso aí"), true);
+    assert.equal(looksLikeUnclearCommand("despertador 7"), true);
   });
 });

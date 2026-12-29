@@ -212,12 +212,18 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   // Última ação executada, para o contexto de tela de cada mensagem.
   const lastActionRef = useRef<string | null>(null);
 
+  // v24 (app fechou com aviso de bug no A06): conversa longa sem
+  // limite estoura a memória do WebView. Mantém as últimas 60.
+  useEffect(() => {
+    if (messages.length > 60) setMessages((prev) => prev.slice(-60));
+  }, [messages.length]);
+
   useEffect(() => {
     let active = true;
     loadMagnata({ data: { month } })
       .then((data) => {
         if (!active) return;
-        setMessages(data.history);
+        setMessages(data.history.slice(-60));
         setTreatment(data.treatment);
         window.localStorage.setItem("magnata-treatment", data.treatment);
         setAlert(null);
