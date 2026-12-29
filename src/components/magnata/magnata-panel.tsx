@@ -1,10 +1,13 @@
 import { Paperclip, Phone, PhoneOff, Send, Square, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { defaultDateForMonth, formatBRL, type Transaction } from "@/lib/budget/model";
+import { defaultDateForMonth, formatBRL, todayISO, type Transaction } from "@/lib/budget/model";
+import { addReceivable } from "@/lib/loja/server";
 import {
   completeGoalClarification,
   correctTranscript,
+  fiadoRecordedReply,
+  parseFiadoCommand,
   panelCommandReply,
   parsePanelCommand,
   completeLaunchClarification,
@@ -1070,6 +1073,34 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         window.dispatchEvent(new CustomEvent(eventName));
         lastActionRef.current = panelCommandReply(panelCommand, treatmentRef.current);
         await finishLaunchNote(panelCommandReply(panelCommand, treatmentRef.current));
+        return;
+      }
+      // Caderneta de fiado por voz: grava de verdade e confirma
+      // falando, sem só conversar (Paulo, 29/12/2026).
+      const fiado = parseFiadoCommand(message);
+      if (fiado) {
+        busyRef.current = true;
+        setBusy(true);
+        stopListening();
+        showUserMessage(message);
+        try {
+          await addReceivable({
+            data: {
+              debtorName: fiado.debtorName,
+              amountCents: fiado.amountCents,
+              description: "",
+              kind: fiado.kind,
+              date: todayISO(),
+            },
+          });
+          lastActionRef.current = fiadoRecordedReply(fiado, treatmentRef.current);
+          window.dispatchEvent(new CustomEvent("magnata:show-loja"));
+          await finishLaunchNote(fiadoRecordedReply(fiado, treatmentRef.current));
+        } catch {
+          await finishLaunchNote(
+            `Não consegui anotar na caderneta agora, ${treatmentRef.current}. Nada foi gravado; repete a ordem que eu tento de novo.`,
+          );
+        }
         return;
       }
       // Correção/desfazer do último lançamento gravado.

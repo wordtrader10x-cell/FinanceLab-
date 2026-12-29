@@ -950,6 +950,62 @@ export function otherAppScreenReply(text: string, treatment: Treatment): string 
   return `Aqui na web eu vejo a tela do FinanceLab e executo o que ${pronome} mandar nela, ${treatment}. Ver a tela de outros apps e ficar por cima deles entra no aplicativo instalado, com as permissões que ${pronome} aceitar — não vou fingir que já faço isso aqui.`;
 }
 
+export type FiadoCommand = {
+  debtorName: string;
+  amountCents: number;
+  kind: "fiado" | "emprestimo";
+};
+
+/**
+ * Caderneta por voz (v15, Paulo 29/12/2026: mandou nome Zé, valor
+ * trezentos, tipo fiado — não colocou nada). Ordem falada grava de
+ * verdade: "anota fiado do Zé de trezentos", "Zé deve trezentos",
+ * "empresta quinhentos pro Carlos", "nome Zé, valor trezentos
+ * reais, tipo fiado". Sem nome ou sem valor devolve null (pergunta
+ * curta no painel), nunca inventa.
+ */
+export function parseFiadoCommand(text: string): FiadoCommand | null {
+  const t = normalize(correctTranscript(text));
+  if (!/\b(fiado|emprestimo|empresta|emprestei|caderneta|deve|devendo)\b/.test(t)) return null;
+  if (/^(quanto|qual|quem|quando|como)\b/.test(t.trim())) return null;
+  const amountCents = parseLaunchAmountCents(text);
+  if (!amountCents) return null;
+  const kind = /\b(emprestimo|empresta|emprestei)\b/.test(t) ? "emprestimo" : "fiado";
+  const cleanName = (raw: string) =>
+    raw
+      .replace(/\b(de|do|da|pro|pra|para|valor|tipo|fiado|emprestimo|reais|real)\b.*$/i, "")
+      .replace(/[^a-záéíóúâêôãõç ]/gi, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  const patterns = [
+    /nome\s+(?:e\s+)?([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
+    /\b(?:fiado|emprestimo|caderneta)\s+(?:do|da|de|pro|pra|para)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
+    /\b(?:empresta|emprestei)\b[^.!?]*?\b(?:pro|pra|para|ao|a)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
+    /^\s*([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)\s+(?:deve|esta devendo|ta devendo)\b/i,
+    /\b(?:anota|anote|coloca|coloque|registra|registre|lanca|lance)\b[^.!?]*?\b(?:do|da|pro|pra|para)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
+  ];
+  for (const pattern of patterns) {
+    const match = text.match(pattern);
+    if (!match) continue;
+    const name = cleanName(match[1]);
+    const first = normalize(name).split(" ")[0];
+    if (name && !(first in NUMBER_WORDS) && !["fiado", "emprestimo", "valor", "tipo"].includes(first)) {
+      return {
+        debtorName: name.replace(/\b\w/g, (c) => c.toUpperCase()),
+        amountCents,
+        kind,
+      };
+    }
+  }
+  return null;
+}
+
+export function fiadoRecordedReply(command: FiadoCommand, treatment: Treatment): string {
+  return command.kind === "emprestimo"
+    ? `Anotado na caderneta, ${treatment}: empréstimo de ${formatBRL(command.amountCents)} para ${command.debtorName}.`
+    : `Anotado na caderneta, ${treatment}: ${command.debtorName} deve ${formatBRL(command.amountCents)} de fiado.`;
+}
+
 /** Pergunta sobre a tela do CELULAR (fora do FinanceLab). */
 export function asksPhoneScreen(text: string): boolean {
   const t = normalize(text);

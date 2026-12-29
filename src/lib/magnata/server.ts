@@ -12,6 +12,8 @@ import {
   inventedMoneyCents,
   parseLaunchAmountCents,
   parsePanelCommand,
+  parseFiadoCommand,
+  fiadoRecordedReply,
   phoneScreenAnswer,
   claimsLaunchRecorded,
   deniesOwnCapability,
@@ -628,6 +630,19 @@ export async function handleNativeMagnata(
       reply = goalRecordedReply(goal.amountCents, treatment, summary.balanceCents);
     } else if (parseGoalClarification(data.message)) {
       reply = goalClarificationReply(treatment);
+    }
+  }
+
+  // Caderneta por voz voando: grava de verdade e confirma falando.
+  if (!reply) {
+    const fiado = parseFiadoCommand(data.message);
+    if (fiado) {
+      await sql`
+        INSERT INTO fiado_receivables
+          (id, user_id, debtor_name, phone, amount_cents, description, kind, created_date, due_date)
+        VALUES (${crypto.randomUUID()}, ${userId}, ${fiado.debtorName}, NULL,
+                ${fiado.amountCents}, '', ${fiado.kind}, ${todayISO()}, NULL)`;
+      reply = fiadoRecordedReply(fiado, treatment);
     }
   }
 

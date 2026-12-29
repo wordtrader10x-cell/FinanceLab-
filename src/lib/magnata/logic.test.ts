@@ -54,6 +54,7 @@ import {
   inventedMoneyCents,
   claimsPanelAction,
   phoneScreenAnswer,
+  parseFiadoCommand,
   type FinanceSummary,
   type LojaContext,
 } from "./logic.ts";
@@ -646,5 +647,15 @@ describe("MAGNATA v15 — três mil não vira três reais", () => {
     assert.equal(parseLaunchIntent("entrada de 3 mil")?.amountCents, 300_000);
     assert.equal(parseLaunchIntent("lança uma saída de três mil e quinhentos")?.amountCents, 350_000);
     assert.equal(parseLaunchIntent("lança três mil de entrada")?.kind, "income");
+  });
+});
+
+describe("MAGNATA v15 — caderneta por voz grava", () => {
+  it("nome, valor e tipo falados", () => {
+    assert.deepEqual(parseFiadoCommand("nome Zé, valor trezentos reais, tipo fiado"),
+      { debtorName: "Zé", amountCents: 30_000, kind: "fiado" });
+    assert.deepEqual(parseFiadoCommand("empresta quinhentos pro Carlos"),
+      { debtorName: "Carlos", amountCents: 50_000, kind: "emprestimo" });
+    assert.equal(parseFiadoCommand("quem me deve?"), null);
   });
 });

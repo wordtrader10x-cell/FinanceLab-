@@ -80,8 +80,10 @@ export function LojaPanel() {
   // Comando de voz do MAGNATA (v15): "abre o QR Code" abre a câmera
   // de verdade e rola até a loja; "mostra a loja/caderneta" só rola.
   useEffect(() => {
-    const show = () =>
+    const show = () => {
       sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      void refresh();
+    };
     const openQr = () => {
       show();
       window.setTimeout(() => startScanRef.current?.(), 350);
@@ -92,7 +94,7 @@ export function LojaPanel() {
       window.removeEventListener("magnata:open-qr", openQr);
       window.removeEventListener("magnata:show-loja", show);
     };
-  }, []);
+  }, [refresh]);
 
   const alerts = lojaAlerts(products, receivables, today);
   const open = receivables.filter((r) => !r.paidAt);
