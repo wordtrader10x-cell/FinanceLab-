@@ -9,6 +9,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.hardware.display.DisplayManager;
@@ -102,9 +103,48 @@ public class MagnataOverlayService extends Service {
                 startProjection(intent);
             }
         }
-        startForeground(7, buildNotification("Assistente ativo. Toque no MAGNATA para conversar."));
-        if (face == null) showFace();
+        startForegroundTyped("Assistente ativo. Toque no MAGNATA para conversar.");
+        if (face == null) {
+            try {
+                showFace();
+            } catch (Exception e) {
+                toast("MAGNATA: não consegui voar por cima agora. Confira a permissão de sobrepor outros apps.");
+                stopSelf();
+                return START_NOT_STICKY;
+            }
+        }
         return START_STICKY;
+    }
+
+    /**
+     * Tipo do serviço em primeiro plano conforme o que está aceito
+     * DE VERDADE agora: declarar microfone/captura sem a permissão/
+     * consentimento faz o Android 14+ derrubar o serviço ao ligar —
+     * o rosto nunca aparecia (A06, 29/12/2026). Base é specialUse;
+     * microfone entra se aceito; captura só depois do consentimento.
+     */
+    private void startForegroundTyped(String text) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            startForeground(7, buildNotification(text));
+            return;
+        }
+        int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED) {
+            type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
+        }
+        if (projection != null) {
+            type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+        }
+        try {
+            startForeground(7, buildNotification(text), type);
+        } catch (Exception e) {
+            // Nunca morrer em silêncio: tenta só com o tipo base.
+            try {
+                startForeground(7, buildNotification(text),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } catch (Exception ignored) {}
+        }
     }
 
     private Notification buildNotification(String text) {
@@ -326,6 +366,7 @@ public class MagnataOverlayService extends Service {
                 return;
             }
             projection = manager.getMediaProjection(resultCode, resultData);
+            startForegroundTyped("MAGNATA vendo a tela com seu aceite. Toque nele para conversar.");
             projection.registerCallback(new MediaProjection.Callback() {
                 @Override public void onStop() {
                     projection = null;

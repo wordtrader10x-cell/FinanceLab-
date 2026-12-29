@@ -164,6 +164,11 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     window.localStorage.setItem("magnata-call-intent", on ? "on" : "off");
   }, []);
   const micDeniedRef = useRef(false);
+  // Aviso de microfone negado 1x por tentativa: no A06 ele apareceu
+  // duas vezes seguidas e derrubou a ligação (29/12/2026).
+  const micDeniedNotedRef = useRef(false);
+  const nativeListenerRef = useRef(false);
+  const nativeBaseHeardRef = useRef("");
   // Última ação executada, para o contexto de tela de cada mensagem.
   const lastActionRef = useRef<string | null>(null);
 
@@ -306,8 +311,66 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     } catch {
       /* já parado */
     }
+    if (isNativeApp()) void magnataNative.stopListening().catch(() => undefined);
     setListening(false);
   }, []);
+
+  /**
+   * Decisão da escuta (web ou nativa, mesma regra): acumula, espera
+   * concluir, envia uma vez. Erro de escuta NÃO derruba a ligação:
+   * avisa uma vez, curto, e tocar no MAGNATA tenta de novo — no A06
+   * o erro desligava a chamada sozinho (29/12/2026).
+   */
+  const applyListeningEvent = useCallback(
+    (event: Parameters<typeof nextListeningAction>[1], stopCurrent: () => void) => {
+      const session = listeningSessionRef.current;
+      const { state, action } = nextListeningAction(session, event);
+      listeningSessionRef.current = state;
+      if (event.type === "interim" || event.type === "final") {
+        window.clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = window.setTimeout(() => {
+          applyListeningEventRef.current({ type: "silence", at: Date.now() }, stopCurrent);
+        }, LISTENING_SILENCE_MS + 50);
+      }
+      if (action.type === "send") {
+        window.clearTimeout(silenceTimerRef.current);
+        window.clearTimeout(watchdogRef.current);
+        recognitionActiveRef.current = false;
+        stopCurrent();
+        setListening(false);
+        setHeard("");
+        void sendRef.current(action.transcript);
+      } else if (action.type === "restart") {
+        if (callRef.current && modeRef.current === "voz" && !busyRef.current)
+          window.setTimeout(() => startListeningRef.current(), 400);
+      } else if (action.type === "ask-touch") {
+        window.clearTimeout(silenceTimerRef.current);
+        // Ligação continua de pé; só a escuta pausa até o toque.
+        setListening(false);
+        setHeard("");
+        listeningSessionRef.current = freshListeningState();
+        if (micDeniedRef.current && micDeniedNotedRef.current) return;
+        if (micDeniedRef.current) micDeniedNotedRef.current = true;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `voice-${Date.now()}`,
+            role: "assistant",
+            content: micDeniedRef.current
+              ? isNativeApp()
+                ? `O microfone está negado para o FinanceLab, ${treatmentRef.current}. Toque em Permitir na linha do microfone aqui embaixo e depois toque em mim, que eu volto a ouvir.`
+                : `O microfone está negado para esta página, ${treatmentRef.current}. Libere o microfone nas permissões do navegador e volte aqui, que eu retomo a ligação sozinho.`
+              : `Não consegui ouvir agora, ${treatmentRef.current}. Toque em mim para tentar de novo, ou fale pela caixinha de texto.`,
+            attachmentName: null,
+            createdAt: new Date().toISOString(),
+          },
+        ]);
+      }
+    },
+    [],
+  );
+  const applyListeningEventRef = useRef(applyListeningEvent);
+  applyListeningEventRef.current = applyListeningEvent;
 
   const startListening = useCallback(() => {
     if (!callRef.current || modeRef.current === "texto" || busyRef.current) return;
@@ -315,6 +378,10 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     // Fala anterior já enviada: sessão nova para a próxima.
     if (listeningSessionRef.current.sent)
       listeningSessionRef.current = freshListeningState();
+    if (isNativeApp()) {
+      startNativeListeningRef.current();
+      return;
+    }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const Recognition = (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition;
     if (!Recognition) {
@@ -340,46 +407,14 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     // envia após pausa clara de silêncio; reinício por pausa curta
     // preserva o já ouvido (baseHeard + trecho novo).
     const baseHeard = listeningSessionRef.current.heard.trim();
-    const apply = (event: Parameters<typeof nextListeningAction>[1]) => {
-      const session = listeningSessionRef.current;
-      const { state, action } = nextListeningAction(session, event);
-      listeningSessionRef.current = state;
-      if (action.type === "send") {
-        window.clearTimeout(silenceTimerRef.current);
-        window.clearTimeout(watchdogRef.current);
-        recognitionActiveRef.current = false;
+    const apply = (event: Parameters<typeof nextListeningAction>[1]) =>
+      applyListeningEventRef.current(event, () => {
         try {
           recognitionRef.current?.stop();
         } catch {
           /* já parado */
         }
-        setListening(false);
-        setHeard("");
-        void sendRef.current(action.transcript);
-      } else if (action.type === "restart") {
-        if (callRef.current && modeRef.current === "voz" && !busyRef.current)
-          window.setTimeout(() => startListeningRef.current(), 400);
-      } else if (action.type === "ask-touch") {
-        window.clearTimeout(silenceTimerRef.current);
-        callRef.current = false;
-        setCallActive(false);
-        setListening(false);
-        setHeard("");
-        listeningSessionRef.current = freshListeningState();
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `voice-${Date.now()}`,
-            role: "assistant",
-            content: micDeniedRef.current
-              ? `O microfone está negado para esta página, ${treatmentRef.current}. Libere o microfone nas permissões do navegador e volte aqui, que eu retomo a ligação sozinho.`
-              : `Não consegui ouvir agora, ${treatmentRef.current}. Toque no telefone para tentar de novo, ou fale pela caixinha de texto.`,
-            attachmentName: null,
-            createdAt: new Date().toISOString(),
-          },
-        ]);
-      }
-    };
+      });
     const scheduleSilenceCheck = () => {
       window.clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = window.setTimeout(() => {
@@ -446,6 +481,98 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       apply({ type: "end", at: Date.now() });
     }
   }, []);
+  /**
+   * Escuta nativa dentro do APK (SpeechRecognizer do Android): a
+   * escuta web no WebView recebia "not-allowed" mesmo com microfone
+   * aceito e desligava a ligação (A06, 29/12/2026). Mesma sessão,
+   * mesma espera, mesma ordem executada no painel.
+   */
+  const startNativeListening = useCallback(() => {
+    if (!callRef.current || modeRef.current === "texto" || busyRef.current) return;
+    if (recognitionActiveRef.current) return;
+    nativeBaseHeardRef.current = listeningSessionRef.current.heard.trim();
+    const stopCurrent = () => {
+      void magnataNative.stopListening().catch(() => undefined);
+    };
+    const apply = (event: Parameters<typeof nextListeningAction>[1]) =>
+      applyListeningEventRef.current(event, stopCurrent);
+    const merge = (segment: string) => {
+      const baseHeard = nativeBaseHeardRef.current;
+      return baseHeard && !segment.startsWith(baseHeard)
+        ? `${baseHeard} ${segment}`
+        : segment;
+    };
+    if (!nativeListenerRef.current) {
+      nativeListenerRef.current = true;
+      void magnataNative
+        .addListener("magnataSpeech", (event) => {
+          if (event.type === "start") {
+            micDeniedRef.current = false;
+            recognitionActiveRef.current = true;
+            setListening(true);
+            return;
+          }
+          if (event.type === "partial" && event.transcript) {
+            const transcript = merge(event.transcript.trim());
+            setHeard(transcript);
+            apply({ type: "interim", transcript, at: Date.now() });
+            return;
+          }
+          if (event.type === "final" && event.transcript) {
+            recognitionActiveRef.current = false;
+            setListening(false);
+            const transcript = merge(event.transcript.trim());
+            setHeard(transcript);
+            // O reconhecedor nativo já esperou o silêncio de
+            // conclusão (2s): envia sem segurar outra espera.
+            apply({ type: "final", transcript, at: Date.now() });
+            apply({ type: "silence", at: Date.now() + LISTENING_SILENCE_MS + 1 });
+            return;
+          }
+          if (event.type === "error") {
+            recognitionActiveRef.current = false;
+            setListening(false);
+            window.clearTimeout(watchdogRef.current);
+            if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+              micDeniedRef.current = true;
+              apply({ type: "error", error: event.error, at: Date.now() });
+            } else if (event.error !== "client") {
+              // no-match/no-speech/busy/rede: ciclo de silêncio,
+              // reinicia preservando o ouvido, sem derrubar.
+              apply({ type: "end", at: Date.now() });
+            }
+            return;
+          }
+          if (event.type === "end") {
+            recognitionActiveRef.current = false;
+            setListening(false);
+            window.clearTimeout(watchdogRef.current);
+            if (!listeningSessionRef.current.sent) apply({ type: "end", at: Date.now() });
+          }
+        })
+        .catch(() => {
+          nativeListenerRef.current = false;
+        });
+    }
+    recognitionActiveRef.current = true;
+    setListening(true);
+    window.clearTimeout(watchdogRef.current);
+    watchdogRef.current = window.setTimeout(() => {
+      if (!listeningSessionRef.current.heard.trim() && recognitionActiveRef.current) {
+        recognitionActiveRef.current = false;
+        setListening(false);
+        stopCurrent();
+        apply({ type: "end", at: Date.now() });
+      }
+    }, 12_000);
+    void magnataNative.startListening().catch(() => {
+      recognitionActiveRef.current = false;
+      setListening(false);
+      apply({ type: "end", at: Date.now() });
+    });
+  }, []);
+  const startNativeListeningRef = useRef(startNativeListening);
+  startNativeListeningRef.current = startNativeListening;
   const startListeningRef = useRef(startListening);
   startListeningRef.current = startListening;
   const sendRef = useRef<(raw?: string) => Promise<void>>(async () => undefined);
@@ -1004,6 +1131,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     setMode("voz");
     listeningSessionRef.current = freshListeningState();
     setHeard("");
+    micDeniedNotedRef.current = false;
     if (!greetedRef.current) {
       greetByVoice(true);
       return;
@@ -1060,6 +1188,11 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
             // Tocar no MAGNATA sempre (re)entra em ligação por voz,
             // mesmo depois de ter digitado (modo texto não fica preso).
             if (!callActive) startCall();
+            else if (!listening && !busy && !speaking) {
+              // Erro de escuta pausou sem derrubar: toque retoma.
+              micDeniedNotedRef.current = false;
+              startListeningRef.current();
+            }
           }}
         >
           <span className="magnata-ring magnata-ring-outer" aria-hidden="true" />
@@ -1258,20 +1391,49 @@ function NativePermissions({ treatment }: { treatment: Treatment }) {
   const refresh = useCallback(() => {
     magnataNative.status().then(setStatus).catch(() => setStatus(null));
   }, []);
-  useEffect(refresh, [refresh]);
+  // Reconsulta ao voltar das Configurações: antes lia uma vez só e
+  // mostrava "desligado" com a permissão já aceita (A06, 29/12/2026).
+  useEffect(() => {
+    refresh();
+    const onReturn = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onReturn);
+    window.addEventListener("focus", onReturn);
+    window.addEventListener("pageshow", onReturn);
+    return () => {
+      document.removeEventListener("visibilitychange", onReturn);
+      window.removeEventListener("focus", onReturn);
+      window.removeEventListener("pageshow", onReturn);
+    };
+  }, [refresh]);
   if (!status) return null;
   const row = (
     label: string,
     ok: boolean,
     action: () => Promise<void>,
     actionLabel: string,
+    guide: string,
   ) => (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <span className="text-sm">
         {label}: <strong>{ok ? "ligado" : "desligado"}</strong>
       </span>
       {!ok ? (
-        <Button size="sm" variant="secondary" onClick={() => void action().then(refresh)}>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => {
+            // Um passo por vez, dito antes de abrir a tela do
+            // Android; erro aparece aqui, nunca botão mudo.
+            setNote(guide);
+            void action()
+              .then(refresh)
+              .catch(() =>
+                setNote("Não consegui abrir essa tela neste aparelho. Tente de novo; se continuar, me avise."),
+              );
+          }}
+        >
           {actionLabel}
         </Button>
       ) : null}
@@ -1283,10 +1445,11 @@ function NativePermissions({ treatment }: { treatment: Treatment }) {
       <p className="text-xs text-muted">
         Ele só usa o que o senhor aceitar, e dá para desligar quando quiser.
       </p>
-      {row("Voar por cima dos apps", status.overlay, () => magnataNative.requestOverlay(), "Permitir")}
-      {row("Ver a tela e tirar dúvida", status.accessibility, () => magnataNative.requestAccessibility(), "Permitir")}
-      {row("Ler notificações (Pix)", status.notificationAccess, () => magnataNative.requestNotificationAccess(), "Permitir")}
-      {row("Microfone para conversar voando", status.microphone, () => magnataNative.requestMicrophone(), "Permitir")}
+      {row("Voar por cima dos apps", status.overlay, () => magnataNative.requestOverlay(), "Permitir", "Na tela que abrir, ligue a chave do FinanceLab e volte aqui: eu confiro sozinho.")}
+      {row("Ver a tela e tirar dúvida", status.accessibility, () => magnataNative.requestAccessibility(), "Permitir", "Na tela que abrir, toque em MAGNATA vendo a tela e ligue a chave; se aparecer configurações restritas, segure o ícone do FinanceLab, Informações do app, ⋮, Permitir configurações restritas, e toque Permitir aqui de novo. Ao voltar eu confiro sozinho.")}
+      {row("Ler notificações (Pix)", status.notificationAccess, () => magnataNative.requestNotificationAccess(), "Permitir", "Na tela que abrir, ligue o FinanceLab/MAGNATA e volte aqui: eu confiro sozinho.")}
+      {row("Microfone para conversar", status.microphone, () => magnataNative.requestMicrophone(), "Permitir", "Aceite o microfone no aviso que aparecer.")}
+      {row("Notificações do MAGNATA", status.notifications, () => magnataNative.requestNotifications(), "Permitir", "Aceite as notificações no aviso que aparecer.")}
       {status.overlay ? (
         <div className="flex flex-wrap gap-2">
           <Button
@@ -1294,7 +1457,7 @@ function NativePermissions({ treatment }: { treatment: Treatment }) {
             onClick={() =>
               void magnataNative.startOverlay()
                 .then(() => setNote("MAGNATA voando. Toque nele em qualquer app para conversar por voz, sem abrir o FinanceLab. Toque de novo para encerrar; toque longo abre o app."))
-                .catch(() => setNote("Não consegui ligar o voo agora."))
+                .catch(() => setNote("Não consegui ligar o voo agora. Confira se Voar por cima está ligado acima e tente de novo."))
             }
           >
             Ligar MAGNATA voando

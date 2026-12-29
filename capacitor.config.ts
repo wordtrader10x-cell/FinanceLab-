@@ -14,6 +14,11 @@ const config: CapacitorConfig = {
         server: {
           url: remoteAppUrl,
           cleartext: false,
+          // Sem isto o Capacitor nega o microfone à página remota
+          // (onPermissionRequest só concede a origem confiável):
+          // a escuta recebia "not-allowed" mesmo com RECORD_AUDIO
+          // aceito no Android (teste A06, 29/12/2026).
+          allowNavigation: ['financelab.imperiodigitallab.com.br'],
         },
       }
     : {}),

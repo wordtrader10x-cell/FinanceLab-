@@ -15,8 +15,40 @@ import java.util.ArrayDeque;
 public class MagnataAccessibilityService extends AccessibilityService {
     public static final String PREFS = "magnata-native";
 
+    // Instância viva = serviço conectado de verdade. A tela do app
+    // consulta isto junto da lista oficial do sistema: no A06 o
+    // serviço estava Ativado nas Configurações e o app mostrava
+    // "desligado" (29/12/2026) — detecção tem que refletir a verdade.
+    public static volatile MagnataAccessibilityService instance;
+
+    @Override
+    protected void onServiceConnected() {
+        super.onServiceConnected();
+        instance = this;
+    }
+
+    @Override
+    public boolean onUnbind(android.content.Intent intent) {
+        if (instance == this) instance = null;
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        if (instance == this) instance = null;
+        super.onDestroy();
+    }
+
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        // Nunca derrubar o serviço por um evento estranho: se cair,
+        // o Android desativa e o cliente acha que "desativou sozinho".
+        try {
+            readScreen();
+        } catch (Exception ignored) {}
+    }
+
+    private void readScreen() {
         AccessibilityNodeInfo root = getRootInActiveWindow();
         if (root == null) return;
         StringBuilder out = new StringBuilder();
