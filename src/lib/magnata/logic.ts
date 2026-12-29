@@ -53,6 +53,7 @@ export function correctTranscript(text: string): string {
 
 export type PanelCommand =
   | { type: "open-qr" }
+  | { type: "close-qr" }
   | { type: "show-loja" }
   | { type: "show-fiado" }
   | { type: "new-launch" }
@@ -69,7 +70,15 @@ export function parsePanelCommand(text: string): PanelCommand | null {
   const t = normalize(correctTranscript(text));
   if (/^(o que|qual|como|por ?que|quando|onde)\b/.test(t.trim())) return null;
   const order =
-    /\b(abre|abrir|abra|le|ler|leia|escaneia|escanear|escaneie|liga|ligar|mostra|mostrar|mostre|vai|ir|volta|voltar|quero|manda|mexe|usa|usar)\b/.test(t);
+    /\b(abre|abro|abrir|abra|le|ler|leia|escaneia|escanear|escaneie|liga|ligar|mostra|mostrar|mostre|vai|ir|volta|voltar|quero|manda|mexe|usa|usar)\b/.test(t);
+  // Fechar QR/câmera (Paulo: "manda fechar, ele não fecha"): antes de
+  // abrir, para "fecha o QR Code" nunca virar abrir de novo.
+  if (
+    (/\b(fecha|fechar|feche|sai|sair|desliga|desligar|para|parar)\b/.test(t) &&
+      /\b(qr code|qr|codigo de barras|camera|scanner|escaner)\b/.test(t)) ||
+    /^(fecha|fechar|feche)( isso| ai)?$/.test(t.trim())
+  )
+    return { type: "close-qr" };
   if (/\b(qr code|qr|codigo de barras|camera|scanner|escaner)\b/.test(t) && order)
     return { type: "open-qr" };
   if (/\b(novo lancamento|lancar (um|uma)? ?(gasto|entrada|saida)? ?(novo|manual)|formulario)\b/.test(t) && order)
@@ -85,6 +94,8 @@ export function panelCommandReply(command: PanelCommand, treatment: Treatment): 
   switch (command.type) {
     case "open-qr":
       return `Abrindo a câmera do QR Code, ${treatment}. Aponte para o código do produto.`;
+    case "close-qr":
+      return `Fechei a câmera, ${treatment}.`;
     case "show-loja":
       return `Mostrando a loja, ${treatment}.`;
     case "show-fiado":
@@ -152,7 +163,7 @@ export function parsePhoneCommand(text: string): PhoneCommand | null {
   const t = normalize(correctTranscript(text)).replace(/[.!?]+$/g, "").trim();
   if (/^(o que|qual|como|por ?que|quando|onde|quem)\b/.test(t)) return null;
   const order =
-    /\b(abre|abrir|abra|liga|ligar|inicia|iniciar|coloca|colocar|poe|manda|vai|volta|voltar|toca|tocar|clica|clicar|aperta|apertar|rola|rolar|desce|descer|sobe|subir|mostra|mostrar|executa|executar|faz|fazer)\b/.test(t);
+    /\b(abre|abro|abrir|abra|liga|ligo|ligar|inicia|inicio|iniciar|coloca|coloco|colocar|poe|manda|vai|volta|voltar|toca|tocar|clica|clicar|aperta|apertar|rola|rolar|desce|descer|sobe|subir|mostra|mostrar|executa|executar|faz|fazer)\b/.test(t);
   if (/\b(despertador|alarme)\b/.test(t) && order) {
     const time = parseAlarmTime(t);
     return time ? { type: "alarme", ...time } : { type: "alarme-sem-hora" };
@@ -175,7 +186,7 @@ export function parsePhoneCommand(text: string): PhoneCommand | null {
     return { type: "tocar", target: touch[1].trim() };
   if (/\b(volta|voltar)\b/.test(t) && !/\b(painel|orcamento|inicio|loja|caderneta)\b/.test(t))
     return { type: "voltar" };
-  const open = t.match(/\b(?:abre|abrir|abra|inicia|iniciar|liga|ligar)(?:\s+o|\s+a|\s+meu|\s+minha)?\s+(.+)$/);
+  const open = t.match(/\b(?:abre|abro|abrir|abra|inicia|inicio|iniciar|liga|ligo|ligar)(?:\s+o|\s+a|\s+os|\s+as|\s+meu|\s+minha|\s+meus|\s+minhas)?\s+(.+)$/);
   if (open) {
     const app = open[1].replace(/\s+(por favor|pra mim|para mim|ai)$/g, "").trim();
     // Coisa do painel (QR, loja, caderneta) é comando de painel, não do celular.
@@ -234,14 +245,14 @@ export function phoneCommandLabel(command: PhoneCommand): string {
 export function looksLikeUnclearCommand(text: string): boolean {
   const t = normalize(correctTranscript(text));
   const orderVerb =
-    /\b(lanca|lancar|registra|anota|grava|coloca|abre|abrir|liga|ligar|altera|muda|executa|manda|faz|toca|clica|rola|volta|mostra|inicia)\b/.test(t);
+    /\b(lanca|lancar|registra|anota|grava|coloca|abre|abro|abrir|abra|liga|ligo|ligar|altera|muda|executa|manda|faz|toca|clica|rola|volta|mostra|inicia|inicio)\b/.test(t);
   const commandThing =
-    /\b(entrada|saida|lancamento|meta|qr|camera|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|chrome|configuracoes|loja|estoque|painel|reais|centavos)\b/.test(t);
+    /\b(entrada|saida|lancamento|meta|qr|camera|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|chrome|google|configuracoes|loja|estoque|painel|reais|centavos)\b/.test(t);
   return orderVerb && commandThing;
 }
 
 export function unclearCommandReply(heard: string, treatment: Treatment): string {
-  return `Ouvi assim, ${treatment}: "${heard}". Não entendi a ordem direito, então não executei nada para não fazer errado. Repete curto, por exemplo "lança uma entrada de trezentos" ou "abre o QR Code".`;
+  return `Ouvi "${heard}", ${treatment}, e não entendi a ordem. Não executei nada; repete curto, por favor.`;
 }
 
 export function lowConfidenceReply(heard: string, treatment: Treatment): string {
@@ -1350,8 +1361,87 @@ export function greetingAudioPath(hour: number, treatment: Treatment): string {
 export const TTS_MAX_CHARS = 200;
 export const TTS_MIME_TYPE = "audio/wav";
 
+
+/**
+ * Valor falado certo (v17, Paulo: "4.500 ele fala 4 reais e 5 zero
+ * zero"): antes do TTS, dinheiro vira extenso pt-BR. Vale para toda
+ * resposta falada — painel, voando e cérebro — porque cleanTtsText é
+ * a porta única da voz; o texto escrito continua com número.
+ */
+const ONES = ["zero","um","dois","três","quatro","cinco","seis","sete","oito","nove","dez","onze","doze","treze","quatorze","quinze","dezesseis","dezessete","dezoito","dezenove"];
+const TENS = ["","","vinte","trinta","quarenta","cinquenta","sessenta","setenta","oitenta","noventa"];
+const HUNDREDS = ["","cento","duzentos","trezentos","quatrocentos","quinhentos","seiscentos","setecentos","oitocentos","novecentos"];
+function under1000(n: number): string {
+  if (n === 100) return "cem";
+  const parts: string[] = [];
+  const h = Math.floor(n / 100), rest = n % 100;
+  if (h) parts.push(HUNDREDS[h]);
+  if (rest) parts.push(rest < 20 ? ONES[rest] : TENS[Math.floor(rest / 10)] + (rest % 10 ? ` e ${ONES[rest % 10]}` : ""));
+  return parts.join(" e ");
+}
+export function numberInWords(n: number): string {
+  n = Math.floor(Math.abs(n));
+  if (n < 1000) return under1000(n);
+  const scales: Array<[number, string, string]> = [
+    [1_000_000_000, "bilhão", "bilhões"],
+    [1_000_000, "milhão", "milhões"],
+    [1_000, "mil", "mil"],
+  ];
+  for (const [value, singular, plural] of scales) {
+    if (n >= value) {
+      const head = Math.floor(n / value), tail = n % value;
+      const headText = value === 1000 && head === 1 ? "mil" : `${numberInWords(head)} ${head === 1 ? singular : plural}`;
+      if (!tail) return headText;
+      return `${headText}${tail < 100 || tail % 100 === 0 ? " e " : ", "}${numberInWords(tail)}`;
+    }
+  }
+  return under1000(n);
+}
+export function moneyInWords(cents: number): string {
+  const negative = cents < 0;
+  const abs = Math.abs(Math.round(cents));
+  const reais = Math.floor(abs / 100), cent = abs % 100;
+  const parts: string[] = [];
+  if (reais || !cent) parts.push(`${numberInWords(reais)}${reais >= 1_000_000 && reais % 1_000_000 === 0 ? " de" : ""} ${reais === 1 ? "real" : "reais"}`);
+  if (cent) parts.push(`${numberInWords(cent)} ${cent === 1 ? "centavo" : "centavos"}`);
+  return `${negative ? "menos " : ""}${parts.join(" e ")}`;
+}
+function parseSpokenAmount(intPart: string, decPart?: string): number {
+  const reais = Number(intPart.replace(/\./g, ""));
+  const cent = decPart ? Number(decPart.padEnd(2, "0").slice(0, 2)) : 0;
+  return reais * 100 + cent;
+}
+export function spokenMoneyText(text: string): string {
+  return text
+    .replace(/(-)?R\$\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?/g, (_m, neg, i, d) =>
+      moneyInWords((neg ? -1 : 1) * parseSpokenAmount(i, d)))
+    .replace(/\b(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?\s+reais\b/gi, (_m, i, d) =>
+      moneyInWords(parseSpokenAmount(i, d)))
+    .replace(/\b(\d{1,3}(?:\.\d{3})+)(?:,(\d{1,2}))?\b/g, (_m, i, d) =>
+      d ? `${numberInWords(Number(i.replace(/\./g, "")))} vírgula ${d.split("").map((c: string) => ONES[Number(c)]).join(" ")}`
+        : numberInWords(Number(i.replace(/\./g, ""))));
+}
+
+/**
+ * Brevidade falada (v17, Paulo: "não para de falar, repete dados que
+ * não solicitei"): a voz fala no máximo 2 frases curtas. O texto
+ * escrito na tela fica inteiro; só a fala é cortada.
+ */
+export function shortenSpokenReply(text: string, maxChars = 300): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const sentences = clean.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? [clean];
+  let out = "";
+  for (const sentence of sentences.slice(0, 2)) {
+    if (out && out.length + sentence.trim().length > maxChars) break;
+    out = `${out} ${sentence.trim()}`.trim();
+    if (out.length >= maxChars) break;
+  }
+  if (out.length > maxChars) out = `${out.slice(0, maxChars).replace(/\s+\S*$/, "")}.`;
+  return out || clean.slice(0, maxChars);
+}
+
 export function cleanTtsText(text: string): string {
-  return text.replace(/[📎*_#]/gu, "").replace(/\s+/g, " ").trim();
+  return shortenSpokenReply(spokenMoneyText(text.replace(/[📎*_#]/gu, "")));
 }
 
 /** Quebra o texto em pedaços <= maxChars, respeitando frases e palavras. */

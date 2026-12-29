@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { requireUserId, UnauthorizedError } from "@/lib/auth/verify.server";
 import { z } from "zod";
+import { cleanTtsText } from "@/lib/magnata/logic";
 import {
   handleNativeMagnata,
   nativeMagnataSchema,
@@ -47,7 +48,7 @@ export const Route = createFileRoute("/api/magnata/native")({
               ? `Não consegui ouvir agora, senhor (erro ${heard.error}). Toque em mim para tentar de novo.`
               : "Não ouvi nada agora, senhor. Toque em mim e fale de novo.";
             const voice = await speakMagnataText(reply);
-            return Response.json({ reply, transcript: "", ...voice });
+            return Response.json({ reply, spokenReply: cleanTtsText(reply), transcript: "", ...voice });
           }
           message = heard.transcript;
           lowConfidence = heard.lowConfidence;
@@ -58,7 +59,7 @@ export const Route = createFileRoute("/api/magnata/native")({
           { lowConfidence },
         );
         const voice = await speakMagnataText(result.reply);
-        return Response.json({ ...result, transcript: message, ...voice });
+        return Response.json({ ...result, spokenReply: cleanTtsText(result.reply), transcript: message, ...voice });
       },
     },
   },

@@ -484,6 +484,7 @@ public class MagnataOverlayService extends Service {
                 }
                 JSONObject json = new JSONObject(sb.toString());
                 String reply = json.optString("reply", "");
+                String spokenReply = json.optString("spokenReply", reply);
                 String transcript = json.optString("transcript", "");
                 if (!transcript.isEmpty()) {
                     MagnataPhoneControl.noteDiagnostic(this, "last_transcript", transcript);
@@ -523,7 +524,7 @@ public class MagnataOverlayService extends Service {
                 boolean voiceFailed = json.optBoolean("voiceFailed", true);
                 double voiceRate = json.optDouble("voiceRate", 1.2);
                 String mimeType = json.optString("mimeType", "audio/wav");
-                main.post(() -> speakReply(reply, audios, voiceFailed, voiceRate, mimeType));
+                main.post(() -> speakReply(spokenReply, audios, voiceFailed, voiceRate, mimeType));
             } catch (Exception e) {
                 main.post(() -> {
                     toast("MAGNATA: sem conexão agora. Tente de novo.");

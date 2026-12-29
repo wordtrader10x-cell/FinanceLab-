@@ -11,6 +11,10 @@ import {
   isCapabilityQuestion,
   nextListeningAction,
   splitTtsText,
+  cleanTtsText,
+  moneyInWords,
+  spokenMoneyText,
+  shortenSpokenReply,
   TTS_MAX_CHARS,
   routeToBrain,
   memoryAnswer,
@@ -381,13 +385,13 @@ describe("MAGNATA — correção 28/12 tarde (11 itens)", () => {
       "O senhor gastou cinquenta reais no mercado hoje e ainda sobram trezentos reais neste mês. ".repeat(4) +
       "Quer que eu lance mais alguma coisa?";
     const chunks = splitTtsText(text);
-    assert.ok(chunks.length > 1);
     for (const chunk of chunks) assert.ok(chunk.length <= 200, chunk);
-    assert.equal(chunks.join(" "), text.replace(/\s+/g, " ").trim());
+    // v17: a fala é curta (2 frases); o resto não é falado.
+    assert.equal(chunks.join(" "), shortenSpokenReply(text));
     assert.deepEqual(splitTtsText("   "), []);
     assert.deepEqual(splitTtsText("Oi, senhor."), ["Oi, senhor."]);
     const longWord = splitTtsText("a".repeat(450));
-    assert.deepEqual(longWord.map((c) => c.length), [200, 200, 50]);
+    assert.deepEqual(longWord.map((c) => c.length), [200, 101]);
   });
   it("velocidade da voz é 1,2x (Paulo aprovou a voz e mandou só acelerar)", () => {
     assert.equal(MAGNATA_VOICE_RATE, 1.2);
@@ -694,6 +698,11 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
     assert.deepEqual(parsePhoneCommand("liga o despertador"), { type: "alarme-sem-hora" });
     assert.deepEqual(parsePhoneCommand("abre o WhatsApp"), { type: "abrir-app", app: "whatsapp" });
     assert.deepEqual(parsePhoneCommand("abre meu menu de ferramentas"), { type: "menu-apps" });
+    assert.deepEqual(parsePanelCommand("fecha o QR Code"), { type: "close-qr" });
+    assert.deepEqual(parsePanelCommand("fecha a câmera"), { type: "close-qr" });
+    assert.deepEqual(parsePanelCommand("sai da câmera"), { type: "close-qr" });
+    assert.deepEqual(parsePanelCommand("fecha"), { type: "close-qr" });
+    assert.equal(panelCommandReply({ type: "close-qr" }, "senhor"), "Fechei a câmera, senhor.");
     assert.deepEqual(parsePhoneCommand("volta"), { type: "voltar" });
     assert.deepEqual(parsePhoneCommand("toca em configurações"),
       { type: "tocar", target: "configuracoes" });
@@ -710,7 +719,37 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
   it("ordem confusa repete o que ouviu e não executa", () => {
     assert.equal(looksLikeUnclearCommand("lança o negócio dos reais aí"), true);
     assert.equal(looksLikeUnclearCommand("quanto sobra esse mês?"), false);
-    assert.match(unclearCommandReply("lança o negócio", "senhor"), /Ouvi assim.*não executei nada/);
+    assert.match(unclearCommandReply("lança o negócio", "senhor"), /Ouvi "lança o negócio".*não executei nada/i);
+  });
+  it("v17: frases exatas do Paulo executam (abro o Google etc.)", () => {
+    assert.deepEqual(parsePhoneCommand("Abro o Google."), { type: "abrir-app", app: "google" });
+    assert.deepEqual(parsePhoneCommand("abre o Google"), { type: "abrir-app", app: "google" });
+    assert.deepEqual(parsePhoneCommand("abre o WhatsApp"), { type: "abrir-app", app: "whatsapp" });
+    assert.deepEqual(parsePhoneCommand("abre as configurações"), { type: "abrir-app", app: "configuracoes" });
+    assert.deepEqual(parsePhoneCommand("liga o despertador para as sete"), { type: "alarme", hour: 7, minute: 0 });
+    assert.deepEqual(parsePhoneCommand("abre meu menu de ferramentas"), { type: "menu-apps" });
+    assert.deepEqual(parsePanelCommand("fecha o QR Code"), { type: "close-qr" });
+    assert.deepEqual(parsePanelCommand("fecha a câmera"), { type: "close-qr" });
+    assert.deepEqual(parsePanelCommand("sai da câmera"), { type: "close-qr" });
+    assert.deepEqual(parsePanelCommand("fecha"), { type: "close-qr" });
+    assert.equal(panelCommandReply({ type: "close-qr" }, "senhor"), "Fechei a câmera, senhor.");
+    assert.equal(looksLikeUnclearCommand("abro o negócio aí"), false);
+  });
+  it("v17: valor falado por extenso, nunca dígito a dígito", () => {
+    assert.equal(moneyInWords(450_000), "quatro mil e quinhentos reais");
+    assert.equal(moneyInWords(300_000), "três mil reais");
+    assert.equal(moneyInWords(100), "um real");
+    assert.equal(moneyInWords(50), "cinquenta centavos");
+    assert.equal(moneyInWords(123_456), "mil, duzentos e trinta e quatro reais e cinquenta e seis centavos");
+    assert.equal(moneyInWords(100_000_000), "um milhão de reais");
+    assert.equal(spokenMoneyText("Sobram R$ 4.500,00, senhor."), "Sobram quatro mil e quinhentos reais, senhor.");
+    assert.equal(spokenMoneyText("São 4.500 reais."), "São quatro mil e quinhentos reais.");
+    assert.equal(cleanTtsText("Entraram R$ 3.000,00."), "Entraram três mil reais.");
+  });
+  it("v17: fala curta, no máximo 2 frases", () => {
+    const long = "Primeira frase. Segunda frase. Terceira que não deve falar. Quarta também não.";
+    assert.equal(shortenSpokenReply(long), "Primeira frase. Segunda frase.");
+    assert.ok(cleanTtsText(long).length <= 300);
   });
   it("escuta duvidosa confirma antes de executar", () => {
     assert.equal(isLowConfidenceTranscription(-1.4, 0.1), true);

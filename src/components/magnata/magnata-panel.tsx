@@ -5,6 +5,7 @@ import { defaultDateForMonth, formatBRL, todayISO, type Transaction } from "@/li
 import { addReceivable } from "@/lib/loja/server";
 import {
   completeGoalClarification,
+  cleanTtsText,
   correctTranscript,
   fiadoRecordedReply,
   parseFiadoCommand,
@@ -305,7 +306,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
           );
           setSpeaking(true);
           void magnataNative
-            .speakText({ text })
+            .speakText({ text: cleanTtsText(text) })
             .then(() => {
               setSpeaking(false);
               after?.();
@@ -1035,6 +1036,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   async function send(raw?: string) {
     let message = correctTranscript((raw ?? input).trim());
     if ((!message && !attachment) || busyRef.current) return;
+    setDiag({ heard: message, command: "processando…", action: "aguardando", error: "" });
     // Confirmação de escuta duvidosa (v16): "sim" executa a ordem
     // ouvida; "não" não executa nada. Ordem nova substitui a pendente.
     if (pendingConfirmRef.current && !attachment) {
@@ -1140,6 +1142,8 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         const eventName =
           panelCommand.type === "open-qr"
             ? "magnata:open-qr"
+            : panelCommand.type === "close-qr"
+              ? "magnata:close-qr"
             : panelCommand.type === "new-launch"
               ? "magnata:new-launch"
               : panelCommand.type === "show-panel"
@@ -1280,6 +1284,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     busyRef.current = true;
     setBusy(true);
     stopListening();
+    noteDiag({ heard: message, command: "conversa (sem comando)", action: "nada executado", error: "" });
     // A proposta pendente NÃO expira ao enviar outra mensagem: só sai
     // com confirmação, cancelamento ou proposta nova no lugar.
     const optimistic: MagnataMessage = {

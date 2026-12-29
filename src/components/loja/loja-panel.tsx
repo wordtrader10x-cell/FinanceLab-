@@ -88,10 +88,13 @@ export function LojaPanel() {
       show();
       window.setTimeout(() => startScanRef.current?.(), 350);
     };
+    const closeQr = () => stopScan();
     window.addEventListener("magnata:open-qr", openQr);
+    window.addEventListener("magnata:close-qr", closeQr);
     window.addEventListener("magnata:show-loja", show);
     return () => {
       window.removeEventListener("magnata:open-qr", openQr);
+      window.removeEventListener("magnata:close-qr", closeQr);
       window.removeEventListener("magnata:show-loja", show);
     };
   }, [refresh]);

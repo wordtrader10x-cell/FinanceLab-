@@ -42,6 +42,7 @@ import {
   otherAppScreenReply,
   sanitizeHistory,
   splitTtsText,
+  cleanTtsText,
   ttsRequestBody,
   TTS_MIME_TYPE,
   parseGoalClarification,
@@ -292,7 +293,7 @@ async function askBrain(params: {
     : process.env.MAGNATA_MODEL?.trim() || "openai/gpt-oss-120b";
 
   const system = [
-    "Você é o MAGNATA, assistente do FinanceLab, mordomo calmo e direto. Responda em português brasileiro, curto (1 a 3 frases), chamando o usuário de " + treatment + ".",
+    "Você é o MAGNATA, assistente do FinanceLab, mordomo calmo e direto. Responda em português brasileiro chamando o usuário de " + treatment + ". BREVIDADE DURA (Paulo: não para de falar e repete dados não solicitados): no máximo 2 frases curtas, só o que foi perguntado. Nunca despeje entradas, saídas, sobra ou meta se ele não perguntou por dinheiro; nunca repita informação já dita nesta conversa; confirmação de ação é uma frase só.",
     "Números do dinheiro vêm SÓ deste resumo calculado pelo FinanceLab; nunca invente valor:",
     `Mês ${summary.month}: entradas ${formatBRL(summary.incomeCents)}, saídas ${formatBRL(summary.expenseCents)}, saldo ${formatBRL(summary.balanceCents)}, meta ${formatBRL(summary.goalCents)}, ${summary.transactionCount} lançamento(s).`,
     "Você NÃO grava lançamento nem altera a meta e NUNCA pode dizer que lançou, registrou, gravou ou alterou a meta: ordem explícita com tipo e valor o FinanceLab grava direto no painel e só ele anuncia o feito, sem pedir confirmação; o mesmo vale para alterar a meta de poupança para o valor mandado, corrigir e desfazer lançamento. NUNCA diga que não tem capacidade técnica de lançar, corrigir/desfazer ou alterar a meta, e nunca mande o usuário fazer na mão ou tocar em botão: isso você executa por ordem dele. Se faltar tipo ou valor, pergunte uma vez, curto. Nunca confunda entrada com saída.",
@@ -328,10 +329,10 @@ async function askBrain(params: {
         // com raciocínio curto para não delirar nem demorar.
         temperature: 0.1,
         reasoning_effort: "low",
-        max_tokens: 320,
+        max_tokens: 160,
         messages: [
           { role: "system", content: system },
-          ...sanitizeHistory(history).slice(-12).map((m) => ({ role: m.role, content: m.content })),
+          ...sanitizeHistory(history).slice(-8).map((m) => ({ role: m.role, content: m.content })),
           { role: "user", content: userContent },
         ],
       }),
@@ -492,9 +493,7 @@ export const magnataChat = createServerFn({ method: "POST" })
 
     if (!reply && isGreeting(data.message) && !data.attachmentDataUrl) {
       reply =
-        summary.transactionCount === 0
-          ? `${greetingForHour(data.hour, treatment)} Estou no FinanceLab, com tudo zerado por enquanto. Pergunte quanto entrou, saiu ou sobra, ou peça para lançar um gasto.`
-          : `${greetingForHour(data.hour, treatment)} Neste mês entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. Como posso ajudar?`;
+        `${greetingForHour(data.hour, treatment)} Em que posso ajudar?`;
     }
 
     if (!reply) reply = memoryAnswer(data.message, historyBefore, treatment);
@@ -734,6 +733,9 @@ export async function handleNativeMagnata(
     reply = phoneScreenAnswer(data.message, fresh, data.screenPackage, treatment);
   }
 
+  if (!reply && parsePanelCommand(data.message)?.type === "close-qr") {
+    reply = `A câmera do QR Code fica dentro do FinanceLab, ${treatment}. Abra o aplicativo e me diga "fecha a câmera" que eu fecho na hora — aqui fora eu não finjo que fechei.`;
+  }
   if (!reply && parsePanelCommand(data.message)?.type === "open-qr") {
     reply = `A câmera do QR Code abre dentro do FinanceLab, ${treatment}. Abra o aplicativo e me diga "abre o QR Code" que eu abro na hora — aqui fora eu não finjo que abri.`;
   }
@@ -782,7 +784,7 @@ export async function handleNativeMagnata(
   if (!reply) reply = financeAnswer(data.message, summary, treatment);
   if (!reply) reply = lojaAnswer(data.message, loja, treatment);
   if (!reply && isGreeting(data.message)) {
-    reply = `${greetingForHour(data.hour, treatment)} Estou aqui, ${treatment}. Neste mês sobram ${formatBRL(summary.balanceCents)}. Como posso ajudar?`;
+    reply = `${greetingForHour(data.hour, treatment)} Em que posso ajudar?`;
   }
   if (!reply) reply = memoryAnswer(data.message, historyBefore, treatment);
   if (!reply) {
@@ -804,7 +806,7 @@ export async function handleNativeMagnata(
   ) {
     reply =
       financeAnswer(data.message, summary, treatment) ??
-      `Não vou inventar, ${treatment}. Neste mês entraram ${formatBRL(summary.incomeCents)}, saíram ${formatBRL(summary.expenseCents)} e sobram ${formatBRL(summary.balanceCents)}. Repete a ordem curta que eu executo na hora.`;
+      `Não vou inventar, ${treatment}. Repete a ordem curta que eu executo na hora.`;
   }
 
   await appendMessage(userId, "assistant", reply);
@@ -920,7 +922,7 @@ export async function speakMagnataText(
     console.error(`[magnata-voz] falha ao gerar voz da resposta: ${reason}`);
     return { audiosBase64: [], mimeType: TTS_MIME_TYPE, voiceFailed: true, voiceRate: 1.2 };
   };
-  const clean = text.replace(/[📎*_#]/gu, "").replace(/\s+/g, " ").trim();
+  const clean = cleanTtsText(text);
   if (!clean) return fail("texto vazio após limpeza");
   try {
     // Import dinâmico: arquivo .server. não entra no bundle do cliente.
