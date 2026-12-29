@@ -55,10 +55,20 @@ final class MagnataRecorder {
         }
         AudioRecord audio;
         try {
+            // v16 (escuta errada no A06): MIC cru, sem o processamento
+            // do VOICE_RECOGNITION que achatava a fala; se o aparelho
+            // recusar, volta para VOICE_RECOGNITION.
             audio = new AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                MediaRecorder.AudioSource.MIC,
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuffer, SAMPLE_RATE));
+            if (audio.getState() != AudioRecord.STATE_INITIALIZED) {
+                try { audio.release(); } catch (Exception ignored) {}
+                audio = new AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, Math.max(minBuffer, SAMPLE_RATE));
+            }
         } catch (Exception e) {
             callback.onError("audio-" + e.getClass().getSimpleName());
             return;
@@ -79,6 +89,11 @@ final class MagnataRecorder {
         // silêncio/ruído antes da fala fazia a transcrição delirar.
         int firstVoiceByte = -1;
         int lastVoiceByte = 0;
+        // Limiar adaptativo (v16): mede o ruído do ambiente nos
+        // primeiros 500ms; fala é o que passa bem acima dele. Limiar
+        // fixo cortava fala baixa e aceitava ruído como voz.
+        double noiseFloor = 0;
+        int noiseSamples = 0;
         try {
             audio.startRecording();
             if (audio.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
@@ -101,7 +116,12 @@ final class MagnataRecorder {
                 }
                 double rms = samples > 0 ? Math.sqrt(sum / samples) : 0;
                 long now = System.currentTimeMillis();
-                if (rms > 500) {
+                if (!heardVoice && now - startedAt <= 500) {
+                    noiseFloor = (noiseFloor * noiseSamples + rms) / (noiseSamples + 1);
+                    noiseSamples++;
+                }
+                double threshold = Math.max(280, noiseFloor * 3.0);
+                if (rms > threshold) {
                     if (!heardVoice) firstVoiceByte = pcm.size() - read;
                     heardVoice = true;
                     lastVoiceAt = now;

@@ -19,6 +19,11 @@ export type MagnataNativeStatus = {
   microphoneUseAllowed?: boolean;
   notifications: boolean;
   camera: boolean;
+  /** Diagnóstico do voando (v16): última transcrição/comando/ação/erro. */
+  lastTranscript?: string;
+  lastCommand?: string;
+  lastAction?: string;
+  lastError?: string;
 };
 
 export type MagnataSpeechEvent = {
@@ -41,6 +46,12 @@ type MagnataNativePlugin = {
   stopOverlay(): Promise<void>;
   startListening(): Promise<void>;
   stopListening(): Promise<void>;
+  /** Executa comando do celular no aparelho; erro volta com motivo exato. */
+  runPhoneCommand(options: { command: string }): Promise<{
+    done: boolean;
+    reply: string;
+    error: string;
+  }>;
   speakText(options: { text: string }): Promise<void>;
   addListener(
     eventName: "magnataSpeech",

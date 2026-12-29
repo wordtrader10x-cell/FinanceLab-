@@ -55,6 +55,13 @@ import {
   claimsPanelAction,
   phoneScreenAnswer,
   parseFiadoCommand,
+  parsePhoneCommand,
+  phoneCommandCode,
+  parseAlarmTime,
+  looksLikeUnclearCommand,
+  unclearCommandReply,
+  lowConfidenceReply,
+  isLowConfidenceTranscription,
   type FinanceSummary,
   type LojaContext,
 } from "./logic.ts";
@@ -657,5 +664,59 @@ describe("MAGNATA v15 — caderneta por voz grava", () => {
     assert.deepEqual(parseFiadoCommand("empresta quinhentos pro Carlos"),
       { debtorName: "Carlos", amountCents: 50_000, kind: "emprestimo" });
     assert.equal(parseFiadoCommand("quem me deve?"), null);
+  });
+});
+
+describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
+  it("lançar entrada/saída de três mil grava direto com tipo certo", () => {
+    assert.deepEqual(
+      (({ kind, amountCents }) => ({ kind, amountCents }))(
+        parseLaunchIntent("lança uma entrada de três mil reais")!,
+      ),
+      { kind: "income", amountCents: 300_000 },
+    );
+    assert.equal(parseLaunchIntent("lança uma saída de três mil reais")?.kind, "expense");
+    assert.equal(parseLaunchIntent("executa aí, lança uma entrada de trezentos")?.amountCents, 30_000);
+  });
+  it("abrir QR Code, meta e caderneta Zé trezentos fiado", () => {
+    assert.deepEqual(parsePanelCommand("abre o QR Code"), { type: "open-qr" });
+    assert.deepEqual(parseGoalCommand("altera a meta para três mil"), { amountCents: 300_000 });
+    assert.deepEqual(parseFiadoCommand("coloca na caderneta o Zé, trezentos reais, fiado"),
+      { debtorName: "Zé", amountCents: 30_000, kind: "fiado" });
+    assert.deepEqual(parseFiadoCommand("nome Zé valor trezentos tipo fiado"),
+      { debtorName: "Zé", amountCents: 30_000, kind: "fiado" });
+  });
+  it("controlar o celular: despertador, app, menu, voltar, tocar, rolar", () => {
+    assert.deepEqual(parsePhoneCommand("liga o despertador para as sete"),
+      { type: "alarme", hour: 7, minute: 0 });
+    assert.deepEqual(parsePhoneCommand("coloca o despertador para sete e meia da noite"),
+      { type: "alarme", hour: 19, minute: 30 });
+    assert.deepEqual(parsePhoneCommand("liga o despertador"), { type: "alarme-sem-hora" });
+    assert.deepEqual(parsePhoneCommand("abre o WhatsApp"), { type: "abrir-app", app: "whatsapp" });
+    assert.deepEqual(parsePhoneCommand("abre meu menu de ferramentas"), { type: "menu-apps" });
+    assert.deepEqual(parsePhoneCommand("volta"), { type: "voltar" });
+    assert.deepEqual(parsePhoneCommand("toca em configurações"),
+      { type: "tocar", target: "configuracoes" });
+    assert.deepEqual(parsePhoneCommand("rola para baixo"), { type: "rolar-baixo" });
+    assert.equal(phoneCommandCode({ type: "alarme", hour: 7, minute: 5 }), "alarme:7:05");
+    assert.deepEqual(parseAlarmTime("19:45"), { hour: 19, minute: 45 });
+  });
+  it("comando de painel não vira comando do celular e pergunta não executa", () => {
+    assert.equal(parsePhoneCommand("abre o QR Code"), null);
+    assert.equal(parsePhoneCommand("abre a loja"), null);
+    assert.equal(parsePhoneCommand("como eu ligo o despertador?"), null);
+    assert.equal(parsePhoneCommand("quanto sobra?"), null);
+  });
+  it("ordem confusa repete o que ouviu e não executa", () => {
+    assert.equal(looksLikeUnclearCommand("lança o negócio dos reais aí"), true);
+    assert.equal(looksLikeUnclearCommand("quanto sobra esse mês?"), false);
+    assert.match(unclearCommandReply("lança o negócio", "senhor"), /Ouvi assim.*não executei nada/);
+  });
+  it("escuta duvidosa confirma antes de executar", () => {
+    assert.equal(isLowConfidenceTranscription(-1.4, 0.1), true);
+    assert.equal(isLowConfidenceTranscription(-0.2, 0.8), true);
+    assert.equal(isLowConfidenceTranscription(-0.2, 0.1), false);
+    assert.equal(isLowConfidenceTranscription(null, null), false);
+    assert.match(lowConfidenceReply("lança entrada de trezentos", "senhor"), /É isso mesmo/);
   });
 });

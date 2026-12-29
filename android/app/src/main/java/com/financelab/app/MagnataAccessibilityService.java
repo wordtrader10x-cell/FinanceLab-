@@ -116,24 +116,55 @@ public class MagnataAccessibilityService extends AccessibilityService {
      * quem chamou diz honestamente o que falta.
      */
     public boolean runCommand(String command) {
+        return runCommandWithReason(command) == null;
+    }
+
+    /**
+     * Executa e devolve null se executou, ou o motivo EXATO da falha
+     * (v16: erro engolido virava "não controla o celular" sem
+     * explicação para o Paulo).
+     */
+    public String runCommandWithReason(String command) {
         try {
             switch (command) {
-                case "voltar": return performGlobalAction(GLOBAL_ACTION_BACK);
-                case "inicio": return performGlobalAction(GLOBAL_ACTION_HOME);
-                case "recentes": return performGlobalAction(GLOBAL_ACTION_RECENTS);
-                case "notificacoes": return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS);
-                case "rolar-baixo": return scroll(true);
-                case "rolar-cima": return scroll(false);
-                case "menu-apps": return openAppDrawer();
+                case "voltar":
+                    return performGlobalAction(GLOBAL_ACTION_BACK)
+                        ? null : "o Android recusou a ação de voltar";
+                case "inicio":
+                    return performGlobalAction(GLOBAL_ACTION_HOME)
+                        ? null : "o Android recusou ir para a tela inicial";
+                case "recentes":
+                    return performGlobalAction(GLOBAL_ACTION_RECENTS)
+                        ? null : "o Android recusou mostrar os recentes";
+                case "notificacoes":
+                    return performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                        ? null : "o Android recusou abrir as notificações";
+                case "rolar-baixo":
+                    return scroll(true) ? null : scrollFailureReason();
+                case "rolar-cima":
+                    return scroll(false) ? null : scrollFailureReason();
+                case "menu-apps":
+                    return openAppDrawer()
+                        ? null : "o Android bloqueou o gesto de abrir o menu de ferramentas";
                 default:
                     if (command.startsWith("tocar:")) {
-                        return clickByText(command.substring(6).trim());
+                        String target = command.substring(6).trim();
+                        return clickByText(target)
+                            ? null
+                            : "não achei \"" + target + "\" tocável na tela atual";
                     }
-                    return false;
+                    return "comando desconhecido: " + command;
             }
         } catch (Exception e) {
-            return false;
+            return "erro " + e.getClass().getSimpleName()
+                + (e.getMessage() != null ? ": " + e.getMessage() : "");
         }
+    }
+
+    private String scrollFailureReason() {
+        return getRootInActiveWindow() == null
+            ? "não consegui ler a janela atual (acessibilidade sem janela ativa)"
+            : "a tela atual não tem área rolável";
     }
 
     private boolean scroll(boolean forward) {

@@ -123,6 +123,14 @@ public class MagnataNativePlugin extends Plugin {
         result.put("notifications", Build.VERSION.SDK_INT < 33
             || granted(Manifest.permission.POST_NOTIFICATIONS));
         result.put("camera", granted(Manifest.permission.CAMERA));
+        // Diagnóstico do voando (v16): última transcrição, comando,
+        // ação e erro exato, para a seção mostrar sem chute.
+        SharedPreferences prefs = context.getSharedPreferences(
+            MagnataAccessibilityService.PREFS, Context.MODE_PRIVATE);
+        result.put("lastTranscript", prefs.getString("last_transcript", ""));
+        result.put("lastCommand", prefs.getString("last_command", ""));
+        result.put("lastAction", prefs.getString("last_action", ""));
+        result.put("lastError", prefs.getString("last_error", ""));
         call.resolve(result);
     }
 
@@ -223,6 +231,24 @@ public class MagnataNativePlugin extends Plugin {
     @PermissionCallback
     private void permissionAnswered(PluginCall call) {
         call.resolve();
+    }
+
+    /**
+     * Controle do celular de dentro do app (v16): mesma execução do
+     * rosto flutuante, com resultado ou motivo exato de volta.
+     */
+    @PluginMethod
+    public void runPhoneCommand(PluginCall call) {
+        String command = call.getString("command", "");
+        main.post(() -> {
+            MagnataPhoneControl.Result result =
+                MagnataPhoneControl.run(getContext(), command);
+            JSObject out = new JSObject();
+            out.put("done", result.done);
+            out.put("reply", result.reply);
+            out.put("error", result.error);
+            call.resolve(out);
+        });
     }
 
     @PluginMethod

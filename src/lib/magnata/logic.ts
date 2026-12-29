@@ -43,6 +43,9 @@ export function correctTranscript(text: string): string {
       /r$|char$/i.test(m) ? "lançar" : "lança",
     )
     .replace(/\b(em\s*trada|intrada)\b/gi, "entrada")
+    .replace(/\b(despertado|despertadorr)\b/gi, "despertador")
+    .replace(/\b(uatizapi|uatizape|whats\s*app|zap)\b/gi, "WhatsApp")
+    .replace(/\bmenu de ferramenta\b/gi, "menu de ferramentas")
     .replace(/\bmagnata\b/gi, "MAGNATA")
     .replace(/\s+/g, " ")
     .trim();
@@ -91,6 +94,172 @@ export function panelCommandReply(command: PanelCommand, treatment: Treatment): 
     case "show-panel":
       return `Voltando ao painel, ${treatment}.`;
   }
+}
+
+/**
+ * Comando do CELULAR determinístico (v16, Paulo 29/12/2026: "mesmo
+ * eu permitindo, não tá controlando o celular"). Antes esse comando
+ * só existia no rosto flutuante (Java); dentro do app a ordem caía
+ * no cérebro, que só falava e não executava nada. Agora painel e
+ * voando usam a mesma leitura: ordem reconhecida executa no
+ * aparelho (plugin nativo) e só confirma depois; falha volta com o
+ * motivo exato. Cérebro não executa ação nenhuma.
+ */
+export type PhoneCommand =
+  | { type: "alarme"; hour: number; minute: number }
+  | { type: "alarme-sem-hora" }
+  | { type: "abrir-app"; app: string }
+  | { type: "menu-apps" }
+  | { type: "voltar" }
+  | { type: "inicio" }
+  | { type: "recentes" }
+  | { type: "notificacoes" }
+  | { type: "rolar-baixo" }
+  | { type: "rolar-cima" }
+  | { type: "tocar"; target: string };
+
+const HOUR_WORDS: Record<string, number> = {
+  zero: 0, uma: 1, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6,
+  sete: 7, oito: 8, nove: 9, dez: 10, onze: 11, doze: 12,
+};
+
+/** Hora falada do despertador: "sete", "7h30", "sete e meia", "19:45". */
+export function parseAlarmTime(text: string): { hour: number; minute: number } | null {
+  const t = normalize(text);
+  let hour = -1;
+  let minute = 0;
+  const digits = t.match(/\b(\d{1,2})(?:\s*(?:h|:|horas?)\s*(\d{1,2})?)?\b/);
+  if (digits && Number(digits[1]) <= 23) {
+    hour = Number(digits[1]);
+    if (digits[2]) minute = Number(digits[2]);
+  } else {
+    for (const [word, value] of Object.entries(HOUR_WORDS)) {
+      if (new RegExp(`\\b${word}\\b`).test(t)) {
+        hour = value;
+        break;
+      }
+    }
+    const minuteWords = t.match(/\be\s+(quinze|trinta|quarenta e cinco)\b/);
+    if (minuteWords) minute = minuteWords[1] === "quinze" ? 15 : minuteWords[1] === "trinta" ? 30 : 45;
+  }
+  if (/\be meia\b/.test(t)) minute = 30;
+  if (hour < 0 || minute > 59) return null;
+  if (hour < 12 && /\b(tarde|noite)\b/.test(t)) hour += 12;
+  return { hour, minute };
+}
+
+export function parsePhoneCommand(text: string): PhoneCommand | null {
+  const t = normalize(correctTranscript(text)).replace(/[.!?]+$/g, "").trim();
+  if (/^(o que|qual|como|por ?que|quando|onde|quem)\b/.test(t)) return null;
+  const order =
+    /\b(abre|abrir|abra|liga|ligar|inicia|iniciar|coloca|colocar|poe|manda|vai|volta|voltar|toca|tocar|clica|clicar|aperta|apertar|rola|rolar|desce|descer|sobe|subir|mostra|mostrar|executa|executar|faz|fazer)\b/.test(t);
+  if (/\b(despertador|alarme)\b/.test(t) && order) {
+    const time = parseAlarmTime(t);
+    return time ? { type: "alarme", ...time } : { type: "alarme-sem-hora" };
+  }
+  if (!order) {
+    // Ordens curtas sem verbo de abrir: "volta", "tela inicial".
+    if (/^(volta|voltar)$/.test(t)) return { type: "voltar" };
+    if (/^(tela inicial|inicio|home)$/.test(t)) return { type: "inicio" };
+    return null;
+  }
+  if (/\b(menu de ferramentas|gaveta( de apps| de aplicativos)?|todos os apps|menu de aplicativos|lista de aplicativos|menu do celular|meu menu)\b/.test(t))
+    return { type: "menu-apps" };
+  if (/\b(rola|rolar|desce|descer)\b/.test(t) && !/\bcima\b/.test(t)) return { type: "rolar-baixo" };
+  if (/\b(rola|rolar|sobe|subir)\b/.test(t) && /\b(cima|sobe|subir)\b/.test(t)) return { type: "rolar-cima" };
+  if (/\b(tela inicial|inicio|home)\b/.test(t)) return { type: "inicio" };
+  if (/\brecentes?\b/.test(t)) return { type: "recentes" };
+  if (/\bnotifica(coes|cao)\b/.test(t)) return { type: "notificacoes" };
+  const touch = t.match(/\b(?:toca|tocar|clica|clicar|aperta|apertar)(?:\s+em|\s+no|\s+na|\s+n[oa]s?)?\s+(.+)$/);
+  if (touch && !/\b(qr|camera|scanner)\b/.test(touch[1]))
+    return { type: "tocar", target: touch[1].trim() };
+  if (/\b(volta|voltar)\b/.test(t) && !/\b(painel|orcamento|inicio|loja|caderneta)\b/.test(t))
+    return { type: "voltar" };
+  const open = t.match(/\b(?:abre|abrir|abra|inicia|iniciar|liga|ligar)(?:\s+o|\s+a|\s+meu|\s+minha)?\s+(.+)$/);
+  if (open) {
+    const app = open[1].replace(/\s+(por favor|pra mim|para mim|ai)$/g, "").trim();
+    // Coisa do painel (QR, loja, caderneta) é comando de painel, não do celular.
+    if (app && !/\b(qr|codigo de barras|camera|scanner|loja|estoque|caderneta|fiado|painel|orcamento|novo lancamento|formulario)\b/.test(app))
+      return { type: "abrir-app", app };
+  }
+  return null;
+}
+
+/** Código curto que o nativo executa (mesmo formato do voando). */
+export function phoneCommandCode(command: PhoneCommand): string {
+  switch (command.type) {
+    case "alarme":
+      return `alarme:${command.hour}:${String(command.minute).padStart(2, "0")}`;
+    case "abrir-app":
+      return `abrir-app:${command.app}`;
+    case "tocar":
+      return `tocar:${command.target}`;
+    default:
+      return command.type;
+  }
+}
+
+export function phoneCommandLabel(command: PhoneCommand): string {
+  switch (command.type) {
+    case "alarme":
+      return `ligar o despertador para ${command.hour}:${String(command.minute).padStart(2, "0")}`;
+    case "alarme-sem-hora":
+      return "ligar o despertador";
+    case "abrir-app":
+      return `abrir ${command.app}`;
+    case "menu-apps":
+      return "abrir o menu de ferramentas";
+    case "voltar":
+      return "voltar";
+    case "inicio":
+      return "ir para a tela inicial";
+    case "recentes":
+      return "mostrar os recentes";
+    case "notificacoes":
+      return "abrir as notificações";
+    case "rolar-baixo":
+      return "rolar para baixo";
+    case "rolar-cima":
+      return "rolar para cima";
+    case "tocar":
+      return `tocar em ${command.target}`;
+  }
+}
+
+/**
+ * Parece ordem, mas nenhum comando determinístico entendeu (v16:
+ * escuta errada não pode virar ação errada nem delírio do cérebro).
+ * Quem chama repete o que ouviu e pede a ordem curta de novo.
+ */
+export function looksLikeUnclearCommand(text: string): boolean {
+  const t = normalize(correctTranscript(text));
+  const orderVerb =
+    /\b(lanca|lancar|registra|anota|grava|coloca|abre|abrir|liga|ligar|altera|muda|executa|manda|faz|toca|clica|rola|volta|mostra|inicia)\b/.test(t);
+  const commandThing =
+    /\b(entrada|saida|lancamento|meta|qr|camera|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|chrome|configuracoes|loja|estoque|painel|reais|centavos)\b/.test(t);
+  return orderVerb && commandThing;
+}
+
+export function unclearCommandReply(heard: string, treatment: Treatment): string {
+  return `Ouvi assim, ${treatment}: "${heard}". Não entendi a ordem direito, então não executei nada para não fazer errado. Repete curto, por exemplo "lança uma entrada de trezentos" ou "abre o QR Code".`;
+}
+
+export function lowConfidenceReply(heard: string, treatment: Treatment): string {
+  return `Ouvi assim, ${treatment}: "${heard}". Não tenho certeza se ouvi certo. É isso mesmo? Responde sim que eu executo, ou repete a ordem.`;
+}
+
+/**
+ * Confiança da transcrição (Whisper verbose_json): logprob médio
+ * muito baixo ou probabilidade de silêncio alta = escuta duvidosa.
+ * Ordem duvidosa confirma antes de executar (v16).
+ */
+export function isLowConfidenceTranscription(
+  avgLogprob: number | null | undefined,
+  noSpeechProb: number | null | undefined,
+): boolean {
+  if (typeof noSpeechProb === "number" && noSpeechProb > 0.6) return true;
+  if (typeof avgLogprob === "number" && avgLogprob < -0.9) return true;
+  return false;
 }
 
 /**
@@ -350,7 +519,11 @@ function launchNote(text: string, kind: Kind): string {
   let note = (noteMatch?.[1] ?? "").trim();
   // "mercado e vinte na farmácia": a nota é só o primeiro lugar.
   note = note.split(/\s+e\s+(?=\d|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|dez|onze|doze|treze|quatorze|quinze|cem|cento|mil\b)/i)[0].trim();
-  note = note.replace(/\s+(reais|real|centavos?)$/i, "").trim().slice(0, 80);
+  note = note
+    .replace(/\s+(por favor|por gentileza|a[ií]|pra mim|para mim)$/i, "")
+    .replace(/\s+(reais|real|centavos?)$/i, "")
+    .trim()
+    .slice(0, 80);
   // "entrada de trezentos": o valor por extenso não é descrição.
   const normalizedNote = normalize(note);
   const noteWords = normalizedNote.split(/[^a-z]+/).filter(Boolean);
@@ -359,7 +532,7 @@ function launchNote(text: string, kind: Kind): string {
     noteWords.every(
       (word) =>
         word in NUMBER_WORDS ||
-        ["e", "mil", "milhao", "milhoes", "reais", "real", "centavos", "centavo", "entrada", "saida", "gasto", "despesa", "recebimento", "uma", "um", "de", "do", "da", "no", "na", "em"].includes(word),
+        ["e", "mil", "milhao", "milhoes", "reais", "real", "centavos", "centavo", "entrada", "saida", "gasto", "despesa", "recebimento", "uma", "um", "de", "do", "da", "no", "na", "em", "por", "favor", "ai"].includes(word),
     );
   if (!note || onlyAmountOrKind) note = kind === "income" ? "Entrada" : "Gasto";
   return note.charAt(0).toUpperCase() + note.slice(1);
@@ -973,7 +1146,10 @@ export function parseFiadoCommand(text: string): FiadoCommand | null {
   const kind = /\b(emprestimo|empresta|emprestei)\b/.test(t) ? "emprestimo" : "fiado";
   const cleanName = (raw: string) =>
     raw
-      .replace(/\b(de|do|da|pro|pra|para|valor|tipo|fiado|emprestimo|reais|real)\b.*$/i, "")
+      .replace(
+        /\b(de|do|da|pro|pra|para|valor|tipo|fiado|emprestimo|reais|real|zero|um|uma|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez|vinte|trinta|quarenta|cinquenta|sessenta|setenta|oitenta|noventa|cem|cento|duzentos|trezentos|quatrocentos|quinhentos|seiscentos|setecentos|oitocentos|novecentos|mil)\b.*$/i,
+        "",
+      )
       .replace(/[^a-záéíóúâêôãõç ]/gi, " ")
       .replace(/\s+/g, " ")
       .trim();
@@ -983,6 +1159,8 @@ export function parseFiadoCommand(text: string): FiadoCommand | null {
     /\b(?:empresta|emprestei)\b[^.!?]*?\b(?:pro|pra|para|ao|a)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
     /^\s*([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)\s+(?:deve|esta devendo|ta devendo)\b/i,
     /\b(?:anota|anote|coloca|coloque|registra|registre|lanca|lance)\b[^.!?]*?\b(?:do|da|pro|pra|para)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
+    // "coloca na caderneta o Zé, trezentos reais, fiado" (v16)
+    /\bcaderneta\b[^.!?]*?\b(?:o|a)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
   ];
   for (const pattern of patterns) {
     const match = text.match(pattern);
@@ -1158,15 +1336,16 @@ export function greetingAudioPath(hour: number, treatment: Treatment): string {
 
 /**
  * Voz de resposta gerada no servidor (nunca a robótica do navegador,
- * reprovação de Paulo 28/12/2026): TTS masculino grave via Groq, mesma
- * chave do cérebro. Saudação é a pré-gravada brasileira aprovada;
- * resposta dinâmica usa esta voz grave de mordomo, tocada a 1,2x.
+ * reprovação de Paulo 28/12/2026).
  *
- * Correção 28/12/2026 (teste no A06: respondia só por escrito): o
- * Orpheus só aceita WAV e até 200 caracteres por pedido. Pedir MP3
- * com texto longo fazia o servidor recusar e a resposta caía no
- * texto em silêncio. Agora a resposta é quebrada em pedaços de até
- * 200 caracteres e tocada em sequência.
+ * v16 (29/12/2026: "saudação é a voz que escolhi, mas na hora de
+ * falar muda pra voz feia de robô"): a resposta dinâmica usava o
+ * Orpheus da Groq, modelo em INGLÊS falando português — por isso o
+ * robô feio, diferente da saudação brasileira aprovada. Agora a voz
+ * principal é a MESMA da saudação (Edge TTS pt-BR-AntonioNeural,
+ * -6Hz/+18%, grátis e sem chave, ver edge-tts.server.ts), já nasce
+ * a ~1,2x e toca em velocidade 1. O Orpheus abaixo virou só
+ * reserva (WAV, pedaços de até 200 caracteres, tocado a 1,2x).
  */
 export const TTS_MAX_CHARS = 200;
 export const TTS_MIME_TYPE = "audio/wav";

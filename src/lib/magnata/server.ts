@@ -12,6 +12,13 @@ import {
   inventedMoneyCents,
   parseLaunchAmountCents,
   parsePanelCommand,
+  parsePhoneCommand,
+  phoneCommandCode,
+  phoneCommandLabel,
+  looksLikeUnclearCommand,
+  unclearCommandReply,
+  lowConfidenceReply,
+  isLowConfidenceTranscription,
   parseFiadoCommand,
   fiadoRecordedReply,
   phoneScreenAnswer,
@@ -317,11 +324,14 @@ async function askBrain(params: {
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         model,
-        temperature: 0.15,
-        max_tokens: 400,
+        // v16: cérebro só conversa (ação é determinística); frio e
+        // com raciocínio curto para não delirar nem demorar.
+        temperature: 0.1,
+        reasoning_effort: "low",
+        max_tokens: 320,
         messages: [
           { role: "system", content: system },
-          ...sanitizeHistory(history).slice(-24).map((m) => ({ role: m.role, content: m.content })),
+          ...sanitizeHistory(history).slice(-12).map((m) => ({ role: m.role, content: m.content })),
           { role: "user", content: userContent },
         ],
       }),
@@ -440,6 +450,22 @@ export const magnataChat = createServerFn({ method: "POST" })
         await upsertProduct(userId, productCmd);
         const warning = marginWarning(productCmd.costCents, productCmd.priceCents);
         reply = `Produto cadastrado, ${treatment}: ${productCmd.name}, custo ${formatBRL(productCmd.costCents)}, preço ${formatBRL(productCmd.priceCents)}, estoque ${productCmd.stock}.${warning ? ` ${warning}` : " Margem saudável."}`;
+      }
+    }
+    // Comando do celular/painel e ordem confusa NÃO vão ao cérebro
+    // (v16: cérebro só conversa; ação é determinística no aparelho/
+    // painel). Se chegou aqui, é web ou ordem não entendida: honesto,
+    // repetindo o que ouviu, sem executar errado e sem delirar.
+    if (!reply && !data.attachmentDataUrl) {
+      const phone = parsePhoneCommand(data.message);
+      if (phone?.type === "alarme-sem-hora") {
+        reply = `Para que horas eu ligo o despertador, ${treatment}?`;
+      } else if (phone) {
+        reply = `Entendi a ordem, ${treatment}: ${phoneCommandLabel(phone)}. Isso eu executo no aplicativo instalado, com as permissões aceitas; aqui nesta tela eu não consigo controlar o celular e não vou fingir que executei.`;
+      } else if (parsePanelCommand(data.message)) {
+        reply = `Entendi, ${treatment}. Repete a ordem aqui na conversa do painel que eu executo na tela na hora.`;
+      } else if (looksLikeUnclearCommand(data.message)) {
+        reply = unclearCommandReply(data.message, treatment);
       }
     }
     // Capacidades/conversa geral vão ao cérebro com contexto — nunca
@@ -570,13 +596,45 @@ export const nativeMagnataSchema = z.object({
 export async function handleNativeMagnata(
   userId: string,
   data: z.infer<typeof nativeMagnataSchema>,
-): Promise<{ reply: string; treatment: Treatment; summary: FinanceSummary }> {
+  opts: { lowConfidence?: boolean } = {},
+): Promise<{
+  reply: string;
+  treatment: Treatment;
+  summary: FinanceSummary;
+  phoneCommand: string | null;
+}> {
   const sql = await getSql();
   data = { ...data, message: correctTranscript(data.message) };
   let treatment = await readTreatment(userId);
   const historyBefore = await readHistory(userId, 30);
   await appendMessage(userId, "user", data.message);
   let reply: string | null = null;
+  let phoneCommand: string | null = null;
+
+  // Confirmação de escuta duvidosa (v16): "sim" executa a ordem
+  // original ouvida; "não" não executa nada e pede de novo.
+  const lastAssistant = [...historyBefore].reverse().find((m) => m.role === "assistant");
+  const pendingHeard = lastAssistant?.content.match(/^Ouvi assim[^:]*: "(.+)"\./)?.[1];
+  if (pendingHeard && launchDecision(data.message) === "confirm") {
+    data = { ...data, message: correctTranscript(pendingHeard) };
+    opts = { lowConfidence: false };
+  } else if (pendingHeard && launchDecision(data.message) === "cancel") {
+    reply = `Certo, ${treatment}, não executei nada. Repete a ordem, por favor.`;
+  }
+  // Escuta duvidosa com cara de ordem: confirma antes de executar,
+  // para comando ouvido errado não virar ação errada (v16).
+  if (
+    !reply &&
+    opts.lowConfidence &&
+    (parseLaunchIntent(data.message) ||
+      parseGoalCommand(data.message) ||
+      parseFiadoCommand(data.message) ||
+      parsePanelCommand(data.message) ||
+      parsePhoneCommand(data.message) ||
+      looksLikeUnclearCommand(data.message))
+  ) {
+    reply = lowConfidenceReply(data.message, treatment);
+  }
 
   const wanted = treatmentRequest(data.message);
   if (wanted) {
@@ -680,6 +738,21 @@ export async function handleNativeMagnata(
     reply = `A câmera do QR Code abre dentro do FinanceLab, ${treatment}. Abra o aplicativo e me diga "abre o QR Code" que eu abro na hora — aqui fora eu não finjo que abri.`;
   }
 
+  // Controle do celular (v16): o servidor só reconhece a ordem e
+  // devolve o código; quem executa é o aparelho, que confirma
+  // falando o resultado real ou o motivo exato da falha.
+  if (!reply) {
+    const phone = parsePhoneCommand(data.message);
+    if (phone?.type === "alarme-sem-hora") {
+      reply = `Para que horas eu ligo o despertador, ${treatment}?`;
+    } else if (phone) {
+      phoneCommand = phoneCommandCode(phone);
+      reply = `Executando, ${treatment}: ${phoneCommandLabel(phone)}.`;
+    } else if (looksLikeUnclearCommand(data.message)) {
+      reply = unclearCommandReply(data.message, treatment);
+    }
+  }
+
   const summary = await financeSummary(userId, data.month);
   const loja = await lojaContext(userId);
   const screen: ScreenContext = {
@@ -735,7 +808,12 @@ export async function handleNativeMagnata(
   }
 
   await appendMessage(userId, "assistant", reply);
-  return { reply, treatment, summary: await financeSummary(userId, data.month) };
+  return {
+    reply,
+    treatment,
+    summary: await financeSummary(userId, data.month),
+    phoneCommand,
+  };
 }
 
 
@@ -748,9 +826,14 @@ export async function handleNativeMagnata(
  */
 export async function transcribeMagnataAudio(
   audioBase64: string,
-): Promise<{ transcript: string; error: string | null }> {
+): Promise<{
+  transcript: string;
+  error: string | null;
+  /** Escuta duvidosa: ordem confirma antes de executar (v16). */
+  lowConfidence: boolean;
+}> {
   const apiKey = process.env.MAGNATA_API_KEY?.trim();
-  if (!apiKey) return { transcript: "", error: "sem-chave-servidor" };
+  if (!apiKey) return { transcript: "", error: "sem-chave-servidor", lowConfidence: false };
   try {
     const form = new FormData();
     form.append(
@@ -758,9 +841,12 @@ export async function transcribeMagnataAudio(
       new Blob([Buffer.from(audioBase64, "base64")], { type: "audio/wav" }),
       "fala.wav",
     );
-    form.append("model", process.env.MAGNATA_STT_MODEL?.trim() || "whisper-large-v3-turbo");
+    // v16 (Paulo: "escuta tudo errado, não há modelo gratuito melhor?"):
+    // whisper-large-v3 cheio, mais preciso que o turbo, mesma conta
+    // Groq e mesmo plano gratuito.
+    form.append("model", process.env.MAGNATA_STT_MODEL?.trim() || "whisper-large-v3");
     form.append("language", "pt");
-    form.append("response_format", "json");
+    form.append("response_format", "verbose_json");
     form.append("temperature", "0");
     // Vocabulário de comando (v15): sem isto o Whisper errava
     // justamente "lança/entrada/saída/QR Code" e o MAGNATA delirava.
@@ -769,8 +855,10 @@ export async function transcribeMagnataAudio(
       "Conversa em português brasileiro com o MAGNATA, assistente do FinanceLab. " +
         "Ordens frequentes: lança uma entrada de trezentos, lança uma saída de cinquenta reais, " +
         "altera a meta para três mil, quanto sobra, abre o QR Code, código de barras, " +
-        "Pix, fiado, estoque, sobra, senhor, madame. Valores por extenso: cem, duzentos, " +
-        "trezentos, quinhentos, mil, mil e duzentos, três mil reais e cinquenta centavos.",
+        "Pix, fiado, caderneta, estoque, sobra, senhor, madame, despertador, alarme, " +
+        "menu de ferramentas, WhatsApp, Instagram, YouTube, voltar, tocar, rolar. " +
+        "Valores por extenso: cem, duzentos, trezentos, quinhentos, mil, mil e duzentos, " +
+        "três mil reais e cinquenta centavos.",
     );
     const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST",
@@ -780,15 +868,29 @@ export async function transcribeMagnataAudio(
     });
     if (!response.ok) {
       console.error(`[magnata-escuta] Groq STT HTTP ${response.status}`);
-      return { transcript: "", error: `transcricao-http-${response.status}` };
+      return { transcript: "", error: `transcricao-http-${response.status}`, lowConfidence: false };
     }
-    const data = (await response.json()) as { text?: string };
-    return { transcript: (data.text ?? "").trim(), error: null };
+    const data = (await response.json()) as {
+      text?: string;
+      segments?: Array<{ avg_logprob?: number; no_speech_prob?: number }>;
+    };
+    const segments = data.segments ?? [];
+    const avgLogprob = segments.length
+      ? segments.reduce((acc, seg) => acc + (seg.avg_logprob ?? 0), 0) / segments.length
+      : null;
+    const noSpeechProb = segments.length
+      ? Math.max(...segments.map((seg) => seg.no_speech_prob ?? 0))
+      : null;
+    return {
+      transcript: (data.text ?? "").trim(),
+      error: null,
+      lowConfidence: isLowConfidenceTranscription(avgLogprob, noSpeechProb),
+    };
   } catch (error) {
     console.error(
       `[magnata-escuta] falha de transcrição: ${error instanceof Error ? error.name : "desconhecido"}`,
     );
-    return { transcript: "", error: "transcricao-rede" };
+    return { transcript: "", error: "transcricao-rede", lowConfidence: false };
   }
 }
 
@@ -799,16 +901,48 @@ export const magnataTranscribe = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ data }) => transcribeMagnataAudio(data.audioBase64));
 
-/** Voz do MAGNATA para o APK: mesmos pedaços WAV do painel. */
+/**
+ * Voz do MAGNATA (painel e APK): principal é a MESMA voz brasileira
+ * aprovada da saudação (Edge TTS Antonio -6Hz/+18%, grátis, sem
+ * chave — v16). `voiceRate` diz a velocidade de reprodução: Edge já
+ * nasce a ~1,2x (rate +18%), então toca em 1; a reserva Orpheus
+ * (inglês, só se o Edge falhar) toca a 1,2x como antes.
+ */
 export async function speakMagnataText(
   text: string,
-): Promise<{ audiosBase64: string[]; mimeType: string; voiceFailed: boolean }> {
+): Promise<{
+  audiosBase64: string[];
+  mimeType: string;
+  voiceFailed: boolean;
+  voiceRate: number;
+}> {
   const fail = (reason: string) => {
     console.error(`[magnata-voz] falha ao gerar voz da resposta: ${reason}`);
-    return { audiosBase64: [], mimeType: TTS_MIME_TYPE, voiceFailed: true };
+    return { audiosBase64: [], mimeType: TTS_MIME_TYPE, voiceFailed: true, voiceRate: 1.2 };
   };
+  const clean = text.replace(/[📎*_#]/gu, "").replace(/\s+/g, " ").trim();
+  if (!clean) return fail("texto vazio após limpeza");
+  try {
+    // Import dinâmico: arquivo .server. não entra no bundle do cliente.
+    const { synthesizeEdgeTts, EDGE_TTS_MIME_TYPE } = await import(
+      "@/lib/magnata/edge-tts.server"
+    );
+    const audiosBase64: string[] = [];
+    for (const chunk of splitTtsText(clean, 700)) {
+      const mp3 = await synthesizeEdgeTts(chunk);
+      if (mp3.length === 0) throw new Error("edge-tts-sem-audio");
+      audiosBase64.push(mp3.toString("base64"));
+    }
+    return { audiosBase64, mimeType: EDGE_TTS_MIME_TYPE, voiceFailed: false, voiceRate: 1 };
+  } catch (error) {
+    console.error(
+      `[magnata-voz] voz principal (Edge) falhou, tentando reserva: ${
+        error instanceof Error ? error.message : "desconhecido"
+      }`,
+    );
+  }
   const apiKey = process.env.MAGNATA_API_KEY?.trim();
-  if (!apiKey) return fail("MAGNATA_API_KEY ausente no servidor");
+  if (!apiKey) return fail("voz principal falhou e MAGNATA_API_KEY ausente no servidor");
   const chunks = splitTtsText(text);
   if (chunks.length === 0) return fail("texto vazio após limpeza");
   const audiosBase64: string[] = [];
@@ -844,5 +978,5 @@ export async function speakMagnataText(
     }
     if (!done) return fail(lastReason);
   }
-  return { audiosBase64, mimeType: TTS_MIME_TYPE, voiceFailed: false };
+  return { audiosBase64, mimeType: TTS_MIME_TYPE, voiceFailed: false, voiceRate: 1.2 };
 }

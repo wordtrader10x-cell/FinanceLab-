@@ -24,7 +24,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.provider.AlarmClock;
 import android.provider.Settings;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -486,6 +485,10 @@ public class MagnataOverlayService extends Service {
                 JSONObject json = new JSONObject(sb.toString());
                 String reply = json.optString("reply", "");
                 String transcript = json.optString("transcript", "");
+                if (!transcript.isEmpty()) {
+                    MagnataPhoneControl.noteDiagnostic(this, "last_transcript", transcript);
+                }
+                String phoneCommand = json.optString("phoneCommand", "");
                 // Pergunta de tela do celular: captura com consentimento
                 // (o caminho de áudio não passava por handleHeard, então
                 // a captura nunca era pedida — Paulo, 29/12/2026).
@@ -509,14 +512,18 @@ public class MagnataOverlayService extends Service {
                         return;
                     }
                 }
-                String screenCommand = screenCommandOf(transcript);
-                if (screenCommand != null) {
-                    main.post(() -> runScreenCommand(screenCommand));
+                // Controle do celular: o servidor reconhece a ordem
+                // (parser único) e o aparelho executa, confirmando
+                // falando o resultado real ou o motivo exato (v16).
+                if (!phoneCommand.isEmpty()) {
+                    main.post(() -> runScreenCommand(phoneCommand));
                     return;
                 }
                 JSONArray audios = json.optJSONArray("audiosBase64");
                 boolean voiceFailed = json.optBoolean("voiceFailed", true);
-                main.post(() -> speakReply(reply, audios, voiceFailed));
+                double voiceRate = json.optDouble("voiceRate", 1.2);
+                String mimeType = json.optString("mimeType", "audio/wav");
+                main.post(() -> speakReply(reply, audios, voiceFailed, voiceRate, mimeType));
             } catch (Exception e) {
                 main.post(() -> {
                     toast("MAGNATA: sem conexão agora. Tente de novo.");
@@ -537,162 +544,16 @@ public class MagnataOverlayService extends Service {
     }
 
     /**
-     * Controle real fora do app (Paulo, 29/12/2026): tudo que ele faz
-     * na mão no celular, o MAGNATA faz por comando de voz na chamada,
-     * em tempo real. Executa de verdade e só confirma depois; se não
-     * conseguir, diz o motivo — nunca finge.
+     * Controle real fora do app (Paulo, 29/12/2026): executa pelo
+     * mesmo executor do painel e confirma falando o resultado ou o
+     * motivo exato — nunca finge.
      */
-    private String screenCommandOf(String transcript) {
-        if (transcript == null) return null;
-        String t = transcript.toLowerCase(Locale.ROOT);
-        boolean order = t.matches(".*\\b(abre|abrir|abra|liga|ligar|inicia|iniciar|coloca|colocar|poe|põe|manda|vai|volta|voltar|toca|tocar|clica|clicar|rola|rolar|desce|descer|sobe|subir|mostra|mostrar)\\b.*");
-        if (!order) return null;
-        if (t.contains("despertador") || t.contains("alarme")) return "alarme:" + t;
-        if (t.contains("menu de ferramentas") || t.contains("gaveta") || t.contains("todos os apps")
-                || t.contains("menu de aplicativos") || t.contains("lista de aplicativos"))
-            return "menu-apps";
-        if (t.matches(".*\\b(rola|rolar|desce|descer)\\b.*(baixo|tela)?.*")
-                && (t.contains("baixo") || t.contains("rola") || t.contains("desce")))
-            return "rolar-baixo";
-        if (t.matches(".*\\b(rola|rolar|sobe|subir)\\b.*") && (t.contains("cima") || t.contains("sobe")))
-            return "rolar-cima";
-        java.util.regex.Matcher open = java.util.regex.Pattern
-            .compile("(?:abre|abrir|abra|inicia|iniciar|liga|ligar)(?:\\s+o|\\s+a)?\\s+(.+)")
-            .matcher(t);
-        if (open.find()) {
-            String app = open.group(1).trim().replaceAll("[.!?]+$", "");
-            if (appPackageOf(app) != null) return "abrir-app:" + app;
-        }
-        if (t.contains("tela inicial") || t.matches(".*\\b(inicio|início|home)\\b.*")) return "inicio";
-        if (t.contains("recente")) return "recentes";
-        if (t.contains("notifica")) return "notificacoes";
-        if (t.matches(".*\\b(volta|voltar)\\b.*")) return "voltar";
-        java.util.regex.Matcher m = java.util.regex.Pattern
-            .compile("(?:toca|tocar|clica|clicar|aperte|aperta)(?:\\s+em|\\s+no|\\s+na)?\\s+(.+)")
-            .matcher(t);
-        if (m.find()) return "tocar:" + m.group(1).trim().replaceAll("[.!?]+$", "");
-        return null;
-    }
-
-    private String appPackageOf(String app) {
-        String a = app.toLowerCase(Locale.ROOT);
-        if (a.contains("whatsapp") || a.contains("whats")) return "com.whatsapp";
-        if (a.contains("instagram")) return "com.instagram.android";
-        if (a.contains("youtube")) return "com.google.android.youtube";
-        if (a.contains("chrome") || a.contains("navegador")) return "com.android.chrome";
-        if (a.contains("configura")) return "com.android.settings";
-        if (a.contains("facebook")) return "com.facebook.katana";
-        if (a.contains("tiktok")) return "com.zhiliaoapp.musically";
-        if (a.contains("gmail") || a.contains("e-mail") || a.contains("email")) return "com.google.android.gm";
-        if (a.contains("camera") || a.contains("câmera")) return "camera";
-        if (a.contains("financelab")) return getPackageName();
-        if (a.contains("relogio") || a.contains("relógio")) return "com.sec.android.app.clockpackage";
-        if (a.contains("galeria") || a.contains("fotos")) return "com.sec.android.gallery3d";
-        if (a.contains("telefone")) return "com.samsung.android.dialer";
-        if (a.contains("mensagens")) return "com.samsung.android.messaging";
-        return null;
-    }
-
-    private int spokenHour(String t) {
-        java.util.Map<String, Integer> words = new java.util.HashMap<>();
-        String[] names = {"zero","uma","duas","tres","três","quatro","cinco","seis","sete","oito","nove","dez","onze","doze"};
-        for (int i = 0; i < names.length; i++) words.put(names[i], i == 1 ? 1 : i);
-        java.util.regex.Matcher digits = java.util.regex.Pattern
-            .compile("(\\d{1,2})(?:\\s*(?:h|:|horas?)\\s*(\\d{1,2})?)?").matcher(t);
-        int hour = -1;
-        int minute = 0;
-        while (digits.find()) {
-            int h = Integer.parseInt(digits.group(1));
-            if (h >= 0 && h <= 23) {
-                hour = h;
-                if (digits.group(2) != null) minute = Integer.parseInt(digits.group(2));
-                break;
-            }
-        }
-        if (hour < 0) {
-            for (java.util.Map.Entry<String, Integer> e : words.entrySet()) {
-                if (t.matches(".*\\b" + e.getKey() + "\\b.*")) { hour = e.getValue(); break; }
-            }
-        }
-        if (t.contains("e meia")) minute = 30;
-        if (hour >= 0 && hour <= 12 && (t.contains("tarde") || t.contains("noite")) && hour < 12)
-            hour += 12;
-        return hour < 0 ? -1 : hour * 100 + minute;
-    }
-
-    private String runAlarm(String t) {
-        int packed = spokenHour(t);
-        if (packed < 0)
-            return "Para que horas eu ligo o despertador, senhor?";
-        int hour = packed / 100;
-        int minute = packed % 100;
-        try {
-            Intent intent = new Intent(AlarmClock.ACTION_SET_ALARM);
-            intent.putExtra(AlarmClock.EXTRA_HOUR, hour);
-            intent.putExtra(AlarmClock.EXTRA_MINUTES, minute);
-            intent.putExtra(AlarmClock.EXTRA_MESSAGE, "MAGNATA");
-            intent.putExtra(AlarmClock.EXTRA_SKIP_UI, true);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-            return String.format(Locale.ROOT,
-                "Despertador ligado para %d:%02d, senhor.", hour, minute);
-        } catch (Exception e) {
-            return "Não consegui ligar o despertador agora, senhor. O relógio do aparelho recusou o comando.";
-        }
-    }
-
-    private String runOpenApp(String app) {
-        String pkg = appPackageOf(app);
-        if (pkg == null) return "Não achei esse aplicativo no aparelho, senhor.";
-        try {
-            Intent intent;
-            if ("camera".equals(pkg)) {
-                intent = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
-            } else {
-                intent = getPackageManager().getLaunchIntentForPackage(pkg);
-                if (intent == null && "com.sec.android.app.clockpackage".equals(pkg))
-                    intent = new Intent(AlarmClock.ACTION_SHOW_ALARMS);
-            }
-            if (intent == null)
-                return "Esse aplicativo não está instalado ou não abre por aqui, senhor.";
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(intent);
-            return "Abrindo " + app + ", senhor.";
-        } catch (Exception e) {
-            return "Não consegui abrir " + app + " agora, senhor.";
-        }
-    }
-
     private void runScreenCommand(String command) {
-        speaking = true;
-        if (command.startsWith("alarme:")) {
-            speakNative(runAlarm(command.substring(7)));
-            return;
-        }
-        if (command.startsWith("abrir-app:")) {
-            speakNative(runOpenApp(command.substring(10)));
-            return;
-        }
-        MagnataAccessibilityService service = MagnataAccessibilityService.instance;
-        if (service == null) {
-            speakNative("Para controlar a tela, senhor, preciso do MAGNATA vendo a tela ligado na acessibilidade do FinanceLab.");
-            return;
-        }
-        boolean done = service.runCommand(command);
-        String reply;
-        if (!done) {
-            reply = "menu-apps".equals(command)
-                ? "Não consegui abrir o menu de ferramentas agora, senhor. O Android bloqueou o gesto."
-                : "Não consegui executar isso na tela agora, senhor.";
-        } else if ("menu-apps".equals(command)) {
-            reply = "Abrindo o menu de ferramentas, senhor.";
-        } else {
-            reply = "Pronto, senhor.";
-        }
-        speakNative(reply);
+        MagnataPhoneControl.Result result = MagnataPhoneControl.run(this, command);
+        speakNative(result.reply);
     }
 
-    private void speakReply(String reply, JSONArray audios, boolean voiceFailed) {
+    private void speakReply(String reply, JSONArray audios, boolean voiceFailed, double voiceRate, String mimeType) {
         if (!callActive) return;
         notifyStatus(reply == null || reply.isEmpty() ? "MAGNATA ouvindo." : reply);
         if (voiceFailed || audios == null || audios.length() == 0) {
@@ -709,7 +570,7 @@ public class MagnataOverlayService extends Service {
             return;
         }
         speaking = true;
-        playChunk(audios, 0);
+        playChunk(audios, 0, voiceRate, mimeType);
     }
 
     private void speakNative(String reply) {
@@ -744,7 +605,7 @@ public class MagnataOverlayService extends Service {
         }
     }
 
-    private void playChunk(JSONArray audios, int index) {
+    private void playChunk(JSONArray audios, int index, double voiceRate, String mimeType) {
         if (!callActive) { speaking = false; return; }
         if (index >= audios.length()) {
             speaking = false;
@@ -754,25 +615,26 @@ public class MagnataOverlayService extends Service {
         }
         try {
             byte[] wav = Base64.decode(audios.getString(index), Base64.DEFAULT);
-            File file = new File(getCacheDir(), "magnata-voz-" + index + ".wav");
+            String extension = mimeType != null && mimeType.contains("mpeg") ? ".mp3" : ".wav";
+            File file = new File(getCacheDir(), "magnata-voz-" + index + extension);
             try (FileOutputStream fos = new FileOutputStream(file)) { fos.write(wav); }
             if (player != null) { player.release(); }
             player = new MediaPlayer();
             player.setDataSource(file.getAbsolutePath());
             player.setOnPreparedListener(mp -> {
                 try {
-                    mp.setPlaybackParams(mp.getPlaybackParams().setSpeed(1.2f));
+                    mp.setPlaybackParams(mp.getPlaybackParams().setSpeed((float) voiceRate));
                 } catch (Exception ignored) {}
                 mp.start();
             });
-            player.setOnCompletionListener(mp -> playChunk(audios, index + 1));
+            player.setOnCompletionListener(mp -> playChunk(audios, index + 1, voiceRate, mimeType));
             player.setOnErrorListener((mp, what, extra) -> {
-                playChunk(audios, index + 1);
+                playChunk(audios, index + 1, voiceRate, mimeType);
                 return true;
             });
             player.prepareAsync();
         } catch (Exception e) {
-            playChunk(audios, index + 1);
+            playChunk(audios, index + 1, voiceRate, mimeType);
         }
     }
 

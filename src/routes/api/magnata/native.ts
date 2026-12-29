@@ -39,6 +39,7 @@ export const Route = createFileRoute("/api/magnata/native")({
           return Response.json({ error: "invalid" }, { status: 400 });
         }
         let message = parsed.data.message ?? "";
+        let lowConfidence = false;
         if (!message && parsed.data.audioBase64) {
           const heard = await transcribeMagnataAudio(parsed.data.audioBase64);
           if (heard.error || !heard.transcript) {
@@ -49,8 +50,13 @@ export const Route = createFileRoute("/api/magnata/native")({
             return Response.json({ reply, transcript: "", ...voice });
           }
           message = heard.transcript;
+          lowConfidence = heard.lowConfidence;
         }
-        const result = await handleNativeMagnata(userId, { ...parsed.data, message });
+        const result = await handleNativeMagnata(
+          userId,
+          { ...parsed.data, message },
+          { lowConfidence },
+        );
         const voice = await speakMagnataText(result.reply);
         return Response.json({ ...result, transcript: message, ...voice });
       },

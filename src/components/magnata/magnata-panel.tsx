@@ -10,6 +10,12 @@ import {
   parseFiadoCommand,
   panelCommandReply,
   parsePanelCommand,
+  parsePhoneCommand,
+  phoneCommandCode,
+  phoneCommandLabel,
+  looksLikeUnclearCommand,
+  unclearCommandReply,
+  lowConfidenceReply,
   completeLaunchClarification,
   goalClarificationReply,
   goalRecordedReply,
@@ -131,6 +137,22 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
   const [heard, setHeard] = useState("");
+  // Diagnóstico visível (v16): última transcrição, comando entendido,
+  // ação executada e erro exato — para o teste voltar com evidência.
+  const [diag, setDiag] = useState<{ heard: string; command: string; action: string; error: string }>({
+    heard: "",
+    command: "",
+    action: "",
+    error: "",
+  });
+  const noteDiag = useCallback(
+    (partial: Partial<{ heard: string; command: string; action: string; error: string }>) =>
+      setDiag((prev) => ({ ...prev, ...partial })),
+    [],
+  );
+  // Escuta duvidosa aguardando "sim" para executar a ordem ouvida.
+  const pendingConfirmRef = useRef<string | null>(null);
+  const lowConfidenceRef = useRef(false);
   const [voiceOn, setVoiceOn] = useState(
     () => typeof window === "undefined" || window.localStorage.getItem("magnata-voice") !== "off",
   );
@@ -235,11 +257,12 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
 
   /** Toca um áudio pronto a 1,2x; avisa se falhar em vez de calar. */
   const playAudio = useCallback(
-    (src: string, after?: () => void, onFailure?: () => void) => {
+    (src: string, after?: () => void, onFailure?: () => void, rate = MAGNATA_VOICE_RATE) => {
       const seq = ++speakSeqRef.current;
       const audio = new Audio(src);
-      // Resposta dinâmica a 1,2x, timbre preservado (Paulo, 28/12 15:23).
-      audio.playbackRate = MAGNATA_VOICE_RATE;
+      // Voz aprovada a ~1,2x: Edge já nasce acelerada (rate 1);
+      // reserva Orpheus toca a 1,2x (Paulo, 28/12 15:23).
+      audio.playbackRate = rate;
       (audio as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
       audioRef.current = audio;
       let done = false;
@@ -324,6 +347,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
                 );
                 after?.();
               },
+              result.voiceRate ?? MAGNATA_VOICE_RATE,
             );
           };
           playChunk(0);
@@ -369,7 +393,9 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         recognitionActiveRef.current = false;
         stopCurrent();
         setListening(false);
-        setHeard("");
+        // O que ele ouviu fica visível para conferir (v16).
+        setHeard(action.transcript);
+        noteDiag({ heard: action.transcript });
         void sendRef.current(action.transcript);
       } else if (action.type === "restart") {
         if (callRef.current && modeRef.current === "voz" && !busyRef.current)
@@ -398,7 +424,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         ]);
       }
     },
-    [],
+    [noteDiag],
   );
   const applyListeningEventRef = useRef(applyListeningEvent);
   applyListeningEventRef.current = applyListeningEvent;
@@ -572,6 +598,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
                   apply({ type: "error", error: heard.error, at: Date.now() });
                   return;
                 }
+                lowConfidenceRef.current = Boolean(heard.lowConfidence);
                 const transcript = merge(heard.transcript.trim());
                 if (!transcript) {
                   apply({ type: "end", at: Date.now() });
@@ -592,6 +619,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
             setListening(false);
             window.clearTimeout(watchdogRef.current);
             lastListenErrorRef.current = event.error ?? "desconhecido";
+            noteDiag({ error: lastListenErrorRef.current });
             window.localStorage.setItem("magnata-last-listen-error", lastListenErrorRef.current);
             if (event.error === "not-allowed" || event.error === "service-not-allowed") {
               micDeniedRef.current = true;
@@ -840,6 +868,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     };
     const { id, balanceCents: newBalance, synced } = onConfirmLaunch(draft);
     lastActionRef.current = `lançou ${proposalToRecord.kind === "income" ? "entrada" : "saída"} de ${formatBRL(proposalToRecord.amountCents)} em ${proposalToRecord.note}`;
+    noteDiag({ command: lastActionRef.current, action: "lançamento gravado no painel", error: "" });
     lastLaunchRef.current = { id, proposal: proposalToRecord, draft };
     const syncResult = await Promise.race([
       synced,
@@ -867,6 +896,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
     showUserMessage(userMessage);
     const { balanceCents: currentBalance, synced } = onSetGoal(amountCents);
     lastActionRef.current = `alterou a meta para ${formatBRL(amountCents)}`;
+    noteDiag({ command: lastActionRef.current, action: "meta gravada no painel", error: "" });
     const syncResult = await Promise.race([
       synced,
       new Promise<false>((resolve) => window.setTimeout(() => resolve(false), 8_000)),
@@ -1003,8 +1033,53 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   }
 
   async function send(raw?: string) {
-    const message = correctTranscript((raw ?? input).trim());
+    let message = correctTranscript((raw ?? input).trim());
     if ((!message && !attachment) || busyRef.current) return;
+    // Confirmação de escuta duvidosa (v16): "sim" executa a ordem
+    // ouvida; "não" não executa nada. Ordem nova substitui a pendente.
+    if (pendingConfirmRef.current && !attachment) {
+      const decision = launchDecision(message);
+      const pending = pendingConfirmRef.current;
+      pendingConfirmRef.current = null;
+      if (decision === "confirm") {
+        message = pending;
+        lowConfidenceRef.current = false;
+      } else if (decision === "cancel") {
+        busyRef.current = true;
+        setBusy(true);
+        stopListening();
+        showUserMessage(message);
+        noteDiag({ command: "confirmação negada", action: "nada executado", error: "" });
+        await finishLaunchNote(
+          `Certo, ${treatmentRef.current}, não executei nada. Repete a ordem, por favor.`,
+        );
+        return;
+      }
+    }
+    // Escuta duvidosa com cara de ordem: confirma antes de executar,
+    // para comando ouvido errado não virar ação errada (v16).
+    const heardLowConfidence = lowConfidenceRef.current;
+    lowConfidenceRef.current = false;
+    if (
+      heardLowConfidence &&
+      message &&
+      !attachment &&
+      (parseLaunchIntent(message) ||
+        parseGoalCommand(message) ||
+        parseFiadoCommand(message) ||
+        parsePanelCommand(message) ||
+        parsePhoneCommand(message) ||
+        looksLikeUnclearCommand(message))
+    ) {
+      busyRef.current = true;
+      setBusy(true);
+      stopListening();
+      pendingConfirmRef.current = message;
+      showUserMessage(message);
+      noteDiag({ heard: message, command: "escuta duvidosa", action: "aguardando confirmação", error: "" });
+      await finishLaunchNote(lowConfidenceReply(message, treatmentRef.current));
+      return;
+    }
     // Ligação de verdade: com proposta pendente, "confirma"/"cancela"
     // falado ou digitado executa aqui no painel — não vai ao cérebro
     // (que antes respondia dizendo que lançou, sem gravar nada).
@@ -1072,7 +1147,49 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
                 : "magnata:show-loja";
         window.dispatchEvent(new CustomEvent(eventName));
         lastActionRef.current = panelCommandReply(panelCommand, treatmentRef.current);
+        noteDiag({ command: panelCommandReply(panelCommand, treatmentRef.current), action: "comando de painel executado", error: "" });
         await finishLaunchNote(panelCommandReply(panelCommand, treatmentRef.current));
+        return;
+      }
+      // Controle do celular (v16): dentro do app também executa —
+      // antes só o rosto flutuante controlava e aqui a ordem caía
+      // no cérebro, que só falava. Executa no aparelho e confirma
+      // com o resultado real ou o motivo exato da falha.
+      const phoneCommand = parsePhoneCommand(message);
+      if (phoneCommand) {
+        busyRef.current = true;
+        setBusy(true);
+        stopListening();
+        showUserMessage(message);
+        if (phoneCommand.type === "alarme-sem-hora") {
+          noteDiag({ command: phoneCommandLabel(phoneCommand), action: "perguntou a hora", error: "" });
+          await finishLaunchNote(`Para que horas eu ligo o despertador, ${treatmentRef.current}?`);
+          return;
+        }
+        noteDiag({ command: phoneCommandLabel(phoneCommand), action: "executando no celular…", error: "" });
+        if (!isNativeApp()) {
+          const note = `Entendi a ordem, ${treatmentRef.current}: ${phoneCommandLabel(phoneCommand)}. Isso eu executo no aplicativo instalado, com as permissões aceitas; aqui na web eu não consigo controlar o celular e não vou fingir que executei.`;
+          noteDiag({ action: "não executado (web)", error: "controle do celular só no APK" });
+          await finishLaunchNote(note);
+          return;
+        }
+        try {
+          const result = await magnataNative.runPhoneCommand({
+            command: phoneCommandCode(phoneCommand),
+          });
+          lastActionRef.current = result.reply;
+          noteDiag({
+            action: result.done ? result.reply : "não executou",
+            error: result.done ? "" : result.error || result.reply,
+          });
+          await finishLaunchNote(result.reply);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "erro desconhecido";
+          noteDiag({ action: "não executou", error: reason });
+          await finishLaunchNote(
+            `Não consegui ${phoneCommandLabel(phoneCommand)} agora, ${treatmentRef.current}. Motivo: ${reason}. Nada foi fingido.`,
+          );
+        }
         return;
       }
       // Caderneta de fiado por voz: grava de verdade e confirma
@@ -1094,6 +1211,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
             },
           });
           lastActionRef.current = fiadoRecordedReply(fiado, treatmentRef.current);
+          noteDiag({ command: lastActionRef.current, action: "fiado gravado na caderneta", error: "" });
           window.dispatchEvent(new CustomEvent("magnata:show-loja"));
           await finishLaunchNote(fiadoRecordedReply(fiado, treatmentRef.current));
         } catch {
@@ -1147,6 +1265,17 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
         await askLaunchClarification(clarification, message);
         return;
       }
+    }
+    // Parece ordem, mas não entendi: repete o que ouviu e pede a
+    // ordem curta — nunca delírio do cérebro nem ação errada (v16).
+    if (!attachment && message && looksLikeUnclearCommand(message)) {
+      busyRef.current = true;
+      setBusy(true);
+      stopListening();
+      showUserMessage(message);
+      noteDiag({ heard: message, command: "ordem não entendida", action: "nada executado", error: "" });
+      await finishLaunchNote(unclearCommandReply(message, treatmentRef.current));
+      return;
     }
     busyRef.current = true;
     setBusy(true);
@@ -1471,6 +1600,13 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
           </Button>
         </form>
 
+        {diag.heard || diag.command || diag.action || diag.error ? (
+          <p className="text-[11px] text-muted" aria-live="polite">
+            Diagnóstico: ouvi “{diag.heard || "—"}” · comando {diag.command || "—"} · ação{" "}
+            {diag.action || "—"} · erro {diag.error || "nenhum"}
+          </p>
+        ) : null}
+
         {isNativeApp() ? <NativePermissions treatment={treatment} /> : null}
 
         {messages.length > 0 ? (
@@ -1576,8 +1712,13 @@ function NativePermissions({ treatment }: { treatment: Treatment }) {
       ) : null}
       <p className="text-[11px] text-muted">
         Diagnóstico: microfone {status.microphone ? "aceito" : "não aceito"} · uso agora{" "}
-        {status.microphoneUseAllowed ? "permitido" : "negado"} · último erro de escuta{" "}
+        {status.microphoneUseAllowed ? "permitido" : "negado"} · acessibilidade{" "}
+        {status.accessibility ? "viva" : "desligada"} · último erro de escuta{" "}
         {window.localStorage.getItem("magnata-last-listen-error") ?? "nenhum"}
+        {status.lastTranscript ? <> · voando ouviu “{status.lastTranscript}”</> : null}
+        {status.lastCommand ? <> · comando {status.lastCommand}</> : null}
+        {status.lastAction ? <> · ação {status.lastAction}</> : null}
+        {status.lastError ? <> · erro {status.lastError}</> : null}
       </p>
       {note ? <p className="text-xs text-muted" aria-live="polite">{note}</p> : null}
     </div>
