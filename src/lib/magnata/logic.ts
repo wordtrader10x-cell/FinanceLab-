@@ -83,13 +83,13 @@ export function parsePanelCommand(text: string): PanelCommand | null {
   const t = normalize(correctTranscript(text));
   if (/^(o que|qual|como|por ?que|quando|onde)\b/.test(t.trim())) return null;
   const order =
-    /\b(abre|abro|abrir|abra|le|ler|leia|escaneia|escanear|escaneie|liga|ligar|mostra|mostrar|mostre|vai|ir|volta|voltar|quero|manda|mexe|usa|usar)\b/.test(t);
+    /\b(abre|abro|abrir|abra|le|leio|ler|leia|escaneia|escaneio|escanear|escaneie|liga|ligo|ligar|ligue|ativa|ativo|ativar|ative|mostra|mostro|mostrar|mostre|vai|vou|va|ir|volta|volto|voltar|volte|quero|manda|mando|mandar|mande|mexe|mexo|mexer|mexa|usa|uso|usar|use|executa|executo|executar|execute|faz|faco|fazer|faca|inicia|inicio|iniciar|inicie|coloca|coloco|colocar|coloque)\b/.test(t);
   // Fechar QR/câmera (Paulo: "manda fechar, ele não fecha"): antes de
   // abrir, para "fecha o QR Code" nunca virar abrir de novo.
   if (
-    (/\b(fecha|fechar|feche|sai|sair|desliga|desligar|para|parar)\b/.test(t) &&
+    (/\b(fecha|fecho|fechar|feche|sai|saio|sair|saia|desliga|desligo|desligar|desligue|para|paro|parar|pare)\b/.test(t) &&
       /\b(qr code|qr|codigo de barras|camera|scanner|escaner)\b/.test(t)) ||
-    /^(fecha|fechar|feche)( isso| ai)?$/.test(t.trim())
+    /^(fecha|fecho|fechar|feche)( isso| ai)?$/.test(t.trim())
   )
     return { type: "close-qr" };
   if (/\b(qr code|qr|codigo de barras|camera|scanner|escaner)\b/.test(t) && order)
@@ -215,31 +215,39 @@ export function canonicalAppName(app: string): string {
 export function parsePhoneCommand(text: string): PhoneCommand | null {
   const t = normalize(correctTranscript(text)).replace(/[.!?]+$/g, "").trim();
   if (/^(o que|qual|como|por ?que|quando|onde|quem)\b/.test(t)) return null;
+  // v23 (print 06:04): "Ative o despertador para as 07h" caiu em
+  // "sem comando" porque só ativa/ativar existiam, não o imperativo
+  // formal ative. TODAS as conjugações de ordem entram aqui:
+  // imperativo (tu e formal), infinitivo e primeira pessoa.
   const order =
-    /\b(abre|abro|abrir|abra|liga|ligo|ligar|inicia|inicio|iniciar|coloca|coloco|colocar|poe|manda|vai|volta|voltar|toca|tocar|clica|clicar|aperta|apertar|rola|rolar|desce|descer|sobe|subir|mostra|mostrar|executa|executar|faz|fazer|configura|configurar|cria|criar|define|definir|programa|programar|agenda|agendar|ativa|ativar|acorda|acordar)\b/.test(t);
+    /\b(abre|abro|abrir|abra|fecha|fecho|fechar|feche|liga|ligo|ligar|ligue|desliga|desligo|desligar|desligue|inicia|inicio|iniciar|inicie|coloca|coloco|colocar|coloque|poe|ponho|ponha|por|manda|mando|mandar|mande|vai|vou|va|ir|volta|volto|voltar|volte|toca|toco|tocar|toque|clica|clico|clicar|clique|aperta|aperto|apertar|aperte|rola|rolo|rolar|role|desce|desco|descer|desca|sobe|subo|subir|suba|mostra|mostro|mostrar|mostre|executa|executo|executar|execute|faz|faco|fazer|faca|configura|configuro|configurar|configure|cria|crio|criar|crie|define|defino|definir|defina|programa|programo|programar|programe|agenda|agendo|agendar|agende|ativa|ativo|ativar|ative|acorda|acordo|acordar|acorde|lanca|lanco|lancar|lance|registra|registro|registrar|registre|anota|anoto|anotar|anote|grava|gravo|gravar|grave|altera|altero|alterar|altere|muda|mudo|mudar|mude|ajusta|ajusto|ajustar|ajuste|usa|uso|usar|use|quero|preciso)\b/.test(t);
   if (/\b(despertador|alarme)\b/.test(t) && order) {
     const time = parseAlarmTime(t);
     return time ? { type: "alarme", ...time } : { type: "alarme-sem-hora" };
   }
+  if (/\b(acorda|acordar|acorde)\b/.test(t)) {
+    const time = parseAlarmTime(t);
+    if (time) return { type: "alarme", ...time };
+  }
   if (!order) {
     // Ordens curtas sem verbo de abrir: "volta", "tela inicial".
-    if (/^(volta|voltar)$/.test(t)) return { type: "voltar" };
+    if (/^(volta|volto|voltar|volte)$/.test(t)) return { type: "voltar" };
     if (/^(tela inicial|inicio|home)$/.test(t)) return { type: "inicio" };
     return null;
   }
   if (/\b(menu de ferramentas|gaveta( de apps| de aplicativos)?|todos os apps|menu de aplicativos|lista de aplicativos|menu do celular|meu menu)\b/.test(t))
     return { type: "menu-apps" };
-  if (/\b(rola|rolar|desce|descer)\b/.test(t) && !/\bcima\b/.test(t)) return { type: "rolar-baixo" };
-  if (/\b(rola|rolar|sobe|subir)\b/.test(t) && /\b(cima|sobe|subir)\b/.test(t)) return { type: "rolar-cima" };
+  if (/\b(rola|rolo|rolar|role|desce|desco|descer|desca)\b/.test(t) && !/\bcima\b/.test(t)) return { type: "rolar-baixo" };
+  if (/\b(rola|rolo|rolar|role|sobe|subo|subir|suba)\b/.test(t) && /\b(cima|sobe|subo|subir|suba)\b/.test(t)) return { type: "rolar-cima" };
   if (/\b(tela inicial|inicio|home)\b/.test(t)) return { type: "inicio" };
   if (/\brecentes?\b/.test(t)) return { type: "recentes" };
   if (/\bnotifica(coes|cao)\b/.test(t)) return { type: "notificacoes" };
-  const touch = t.match(/\b(?:toca|tocar|clica|clicar|aperta|apertar)(?:\s+em|\s+no|\s+na|\s+n[oa]s?)?\s+(.+)$/);
+  const touch = t.match(/\b(?:toca|toco|tocar|toque|clica|clico|clicar|clique|aperta|aperto|apertar|aperte)(?:\s+em|\s+no|\s+na|\s+n[oa]s?)?\s+(.+)$/);
   if (touch && !/\b(qr|camera|scanner)\b/.test(touch[1]))
     return { type: "tocar", target: touch[1].trim() };
-  if (/\b(volta|voltar)\b/.test(t) && !/\b(painel|orcamento|inicio|loja|caderneta)\b/.test(t))
+  if (/\b(volta|volto|voltar|volte)\b/.test(t) && !/\b(painel|orcamento|inicio|loja|caderneta)\b/.test(t))
     return { type: "voltar" };
-  const open = t.match(/\b(?:abre|abro|abrir|abra|inicia|inicio|iniciar|liga|ligo|ligar)(?:\s+o|\s+a|\s+os|\s+as|\s+meu|\s+minha|\s+meus|\s+minhas)?\s+(.+)$/);
+  const open = t.match(/\b(?:abre|abro|abrir|abra|inicia|inicio|iniciar|inicie|liga|ligo|ligar|ligue|ativa|ativo|ativar|ative|executa|executo|executar|execute|mostra|mostro|mostrar|mostre)(?:\s+o|\s+a|\s+os|\s+as|\s+meu|\s+minha|\s+meus|\s+minhas)?\s+(.+)$/);
   if (open) {
     const app = canonicalAppName(
       open[1].replace(/\s+(por favor|pra mim|para mim|ai)$/g, "").trim(),
@@ -298,11 +306,15 @@ export function phoneCommandLabel(command: PhoneCommand): string {
  * Quem chama repete o que ouviu e pede a ordem curta de novo.
  */
 export function looksLikeUnclearCommand(text: string): boolean {
-  const t = normalize(correctTranscript(text));
+  const t = normalize(correctTranscript(text)).trim();
+  // Pergunta não é ordem ("como eu ligo o despertador?").
+  if (/^(o que|qual|quais|como|por ?que|quando|onde|quem|quanto|quantos|quantas)\b/.test(t)) return false;
+  // v23: mesma varredura de conjugações dos parsers — frase com cara
+  // de ordem nunca cai na resposta genérica nem no cérebro.
   const orderVerb =
-    /\b(lanca|lancar|registra|anota|grava|coloca|abre|abro|abrir|abra|liga|ligo|ligar|altera|muda|executa|manda|faz|toca|clica|rola|volta|mostra|inicia|inicio|configura|configurar|cria|criar|define|definir|programa|programar|agenda|agendar|ativa|ativar)\b/.test(t);
+    /\b(lanca|lanco|lancar|lance|registra|registro|registrar|registre|anota|anoto|anotar|anote|grava|gravo|gravar|grave|coloca|coloco|colocar|coloque|adiciona|adiciono|adicionar|adicione|abre|abro|abrir|abra|fecha|fecho|fechar|feche|liga|ligo|ligar|ligue|desliga|desligo|desligar|desligue|altera|altero|alterar|altere|muda|mudo|mudar|mude|troca|troco|trocar|troque|ajusta|ajusto|ajustar|ajuste|executa|executo|executar|execute|manda|mando|mandar|mande|faz|faco|fazer|faca|toca|toco|tocar|toque|clica|clico|clicar|clique|aperta|aperto|apertar|aperte|rola|rolo|rolar|role|desce|desco|descer|desca|sobe|subo|subir|suba|volta|volto|voltar|volte|mostra|mostro|mostrar|mostre|inicia|inicio|iniciar|inicie|configura|configuro|configurar|configure|cria|crio|criar|crie|define|defino|definir|defina|programa|programo|programar|programe|agenda|agendo|agendar|agende|ativa|ativo|ativar|ative|acorda|acordar|acorde|empresta|empresto|emprestar|empreste|zera|zero|zerar|zere|apaga|apago|apagar|apague|remove|removo|remover|remova|exclui|excluo|excluir|exclua|cancela|cancelo|cancelar|cancele|corrige|corrijo|corrigir|corrija|desfaz|desfaco|desfazer|desfaca|poe|ponho|ponha|usa|uso|usar|use|vai|vou|va)\b/.test(t);
   const commandThing =
-    /\b(entrada|saida|lancamento|meta|qr|camera|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|yotube|iutube|chrome|google|gugou|configuracoes|loja|estoque|painel|reais|centavos)\b/.test(t);
+    /\b(entrada|saida|lancamento|meta|qr|camera|scanner|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|yotube|iutube|chrome|google|gugou|configuracoes|loja|estoque|painel|reais|centavos|aplicativo|app|tela|notificacoes|recentes|produto|produtos|orcamento|gmail|facebook|tiktok|shopee)\b/.test(t);
   return orderVerb && commandThing;
 }
 
@@ -550,11 +562,11 @@ function parseNumericAmountCents(t: string): number | null {
 // "entrada"/"saída" (defeito 28/12/2026: "lança uma entrada de
 // trezentos" virou saída porque "lança" estava na lista de saída).
 const GENERIC_LAUNCH =
-  /\b(lanca|lance|lancar|lancamento|registra|registre|registrar|anota|anote|anotar|grava|grave|gravar|coloca|coloque|colocar|adiciona|adicione|adicionar)\b|\b(faz|fazer|manda|mandar|quero|preciso)\b[^.!?]*\blancamento\b/;
+  /\b(lanca|lanco|lance|lancar|lancamento|registra|registro|registre|registrar|anota|anoto|anote|anotar|grava|gravo|grave|gravar|coloca|coloco|coloque|colocar|adiciona|adiciono|adicione|adicionar|executa|executo|executar|execute)\b|\b(faz|faco|fazer|faca|manda|mando|mandar|mande|quero|preciso)\b[^.!?]*\blancamento\b/;
 const EXPLICIT_INCOME = /\b(entrada|recebimento)\b/;
 const EXPLICIT_EXPENSE = /\b(saida|despesa|gasto)\b/;
-const INCOME_VERB = /\b(recebi|entrou|ganhei|receber|recebendo)\b/;
-const EXPENSE_VERB = /\b(gastei|paguei|comprei|gastar|pagar|comprar)\b/;
+const INCOME_VERB = /\b(recebi|recebo|entrou|ganhei|ganho|receber|recebendo)\b/;
+const EXPENSE_VERB = /\b(gastei|gasto|paguei|pago|comprei|compro|gastar|pagar|comprar)\b/;
 
 /** Tipo dito com todas as letras; negação ("não é saída, é entrada") não conta. */
 export function explicitLaunchKind(text: string): Kind | null {
@@ -742,15 +754,15 @@ export function parseLaunchCorrection(text: string): LaunchCorrection {
   const t = normalize(text).replace(/[.!?,;:]+/g, " ").replace(/\s+/g, " ").trim();
   if (!t || t.length > 90) return null;
   if (
-    /\b(desfaz|desfazer|apaga|apagar|remove|remover|exclui|excluir|cancela|cancelar)\b/.test(t) &&
+    /\b(desfaz|desfaco|desfazer|desfaca|apaga|apago|apagar|apague|remove|removo|remover|remova|exclui|excluo|excluir|exclua|cancela|cancelo|cancelar|cancele)\b/.test(t) &&
     /\b(esse|este|ultimo|o|a)? ?(lancamento|entrada|saida|gasto)\b/.test(t)
   )
     return { action: "undo" };
-  if (/^(desfaz|desfazer)$/.test(t)) return { action: "undo" };
+  if (/^(desfaz|desfaco|desfazer|desfaca)$/.test(t)) return { action: "undo" };
   const kind = explicitLaunchKind(t);
   if (
     kind &&
-    /\b(errou|errado|corrige|corrigir|correcao|era|nao e|troca|trocar|muda|mudar|inverte|inverter)\b/.test(t)
+    /\b(errou|errado|corrige|corrijo|corrigir|corrija|correcao|era|nao e|troca|troco|trocar|troque|muda|mudo|mudar|mude|inverte|inverto|inverter|inverta|altera|altero|alterar|altere)\b/.test(t)
   )
     return { action: "flip", kind };
   return null;
@@ -773,11 +785,11 @@ export function launchDecision(text: string): LaunchDecision {
   if (parseLaunchIntent(text)) return null;
   if (
     /^(nao|nunca|negativo)\b/.test(t) ||
-    /\b(cancela|cancelar|cancelado|nao lanca|nao grava|nao quero|deixa pra la|esquece|para com isso)\b/.test(t)
+    /\b(cancela|cancelo|cancelar|cancele|cancelado|nao lanca|nao grava|nao quero|deixa pra la|esquece|para com isso)\b/.test(t)
   )
     return "cancel";
   if (
-    /^(sim|confirmo|confirma|confirmado|pode|pode lancar|pode gravar|lanca ai|lanca|grava ai|grava|registra ai|isso|isso mesmo|ta certo|esta certo|correto|ok|beleza|manda|vai|positivo|perfeito|fechado)\b/.test(t) &&
+    /^(sim|confirmo|confirma|confirme|confirmar|confirmado|pode|pode lancar|pode gravar|lanca ai|lanca|lance|grava ai|grava|grave|registra ai|registra|registre|isso|isso mesmo|ta certo|esta certo|correto|ok|beleza|manda|mande|executa|execute|vai|positivo|perfeito|fechado)\b/.test(t) &&
     !/\b(nao|nunca)\b/.test(t)
   )
     return "confirm";
@@ -866,7 +878,7 @@ export function claimsLaunchRecorded(text: string): boolean {
  * executa no painel na hora; pergunta sobre a meta não altera nada.
  */
 const GOAL_ORDER =
-  /\b(altera|alterar|muda|mudar|troca|trocar|coloca|coloque|colocar|define|defina|definir|ajusta|ajustar|aumenta|aumentar|diminui|diminuir|reduz|reduzir|sobe|subir|baixa|baixar|deixa|deixar|poe|por|estabelece|fixa|fixar|quero|preciso|faz|fazer|zera|zerar|tira|tirar|remove|remover|apaga|apagar)\b[^.!?]*\bmeta\b|\bmeta\b[^.!?]*\b(para|pra|em)\b|^\s*meta\s+(zero|zerada)\b/;
+  /\b(altera|altero|alterar|altere|muda|mudo|mudar|mude|troca|troco|trocar|troque|coloca|coloco|coloque|colocar|define|defino|defina|definir|ajusta|ajusto|ajustar|ajuste|aumenta|aumento|aumentar|aumente|diminui|diminuo|diminuir|diminua|reduz|reduzo|reduzir|reduza|sobe|subo|subir|suba|baixa|baixo|baixar|baixe|deixa|deixo|deixar|deixe|poe|ponho|ponha|por|estabelece|estabeleco|estabelecer|estabeleca|fixa|fixo|fixar|fixe|configura|configuro|configurar|configure|cria|crio|criar|crie|programa|programo|programar|programe|ativa|ativo|ativar|ative|executa|executo|executar|execute|manda|mando|mandar|mande|quero|preciso|faz|faco|fazer|faca|zera|zero|zerar|zere|tira|tiro|tirar|tire|remove|removo|remover|remova|apaga|apago|apagar|apague|exclui|excluo|excluir|exclua)\b[^.!?]*\bmeta\b|\bmeta\b[^.!?]*\b(para|pra|em)\b|^\s*meta\s+(zero|zerada)\b/;
 
 function isGoalQuestion(t: string): boolean {
   return (
@@ -876,7 +888,7 @@ function isGoalQuestion(t: string): boolean {
 }
 
 function goalAmountCents(t: string): number | null {
-  if (/\b(zera|zerar|zerada|sem meta|tira|tirar|remove|remover|apaga|apagar|exclui|excluir)\b[^.!?]*\bmeta\b|\bmeta\b[^.!?]*(zero|zerada|\b0(?:,00)?\b)/.test(t))
+  if (/\b(zera|zero|zerar|zere|zerada|sem meta|tira|tiro|tirar|tire|remove|removo|remover|remova|apaga|apago|apagar|apague|exclui|excluo|excluir|exclua)\b[^.!?]*\bmeta\b|\bmeta\b[^.!?]*(zero|zerada|\b0(?:,00)?\b)/.test(t))
     return 0;
   // Valor depois de "para/em" vence valor antigo citado antes
   // ("meta atual é 1.500, altera para 3.000").
@@ -1217,11 +1229,11 @@ export type FiadoCommand = {
  */
 export function parseFiadoCommand(text: string): FiadoCommand | null {
   const t = normalize(correctTranscript(text));
-  if (!/\b(fiado|emprestimo|empresta|emprestei|caderneta|deve|devendo)\b/.test(t)) return null;
+  if (!/\b(fiado|emprestimo|empresta|empresto|emprestar|empreste|emprestei|caderneta|deve|devendo)\b/.test(t)) return null;
   if (/^(quanto|qual|quem|quando|como)\b/.test(t.trim())) return null;
   const amountCents = parseLaunchAmountCents(text);
   if (!amountCents) return null;
-  const kind = /\b(emprestimo|empresta|emprestei)\b/.test(t) ? "emprestimo" : "fiado";
+  const kind = /\b(emprestimo|empresta|empresto|emprestar|empreste|emprestei)\b/.test(t) ? "emprestimo" : "fiado";
   const cleanName = (raw: string) =>
     raw
       .replace(
@@ -1234,9 +1246,9 @@ export function parseFiadoCommand(text: string): FiadoCommand | null {
   const patterns = [
     /nome\s+(?:e\s+)?([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
     /\b(?:fiado|emprestimo|caderneta)\s+(?:do|da|de|pro|pra|para)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
-    /\b(?:empresta|emprestei)\b[^.!?]*?\b(?:pro|pra|para|ao|a)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
+    /\b(?:empresta|empresto|emprestar|empreste|emprestei)\b[^.!?]*?\b(?:pro|pra|para|ao|a)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
     /^\s*([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)\s+(?:deve|esta devendo|ta devendo)\b/i,
-    /\b(?:anota|anote|coloca|coloque|registra|registre|lanca|lance)\b[^.!?]*?\b(?:do|da|pro|pra|para)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
+    /\b(?:anota|anoto|anotar|anote|coloca|coloco|colocar|coloque|registra|registro|registrar|registre|lanca|lanco|lancar|lance|grava|gravo|gravar|grave|adiciona|adiciono|adicionar|adicione)\b[^.!?]*?\b(?:do|da|pro|pra|para)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
     // "coloca na caderneta o Zé, trezentos reais, fiado" (v16)
     /\bcaderneta\b[^.!?]*?\b(?:o|a)\s+([a-záéíóúâêôãõç]+(?:\s+[a-záéíóúâêôãõç]+)?)/i,
   ];

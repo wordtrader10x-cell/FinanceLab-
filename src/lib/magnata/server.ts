@@ -678,7 +678,7 @@ export async function handleNativeMagnata(
 
   const t = normalize(data.message);
   // Corrigir/desfazer o último lançamento feito pelo MAGNATA voando.
-  if (!reply && /\b(errou|corrige|corrigir|era entrada|era saida|desfaz|desfazer|apaga esse lancamento)\b/.test(t)) {
+  if (!reply && (/\b(errou|corrige|corrijo|corrigir|corrija|era entrada|era saida|desfaz|desfaco|desfazer|desfaca)\b/.test(t) || /\b(apaga|apago|apagar|apague)\b[^.!?]*\blancamento\b/.test(t))) {
     const rows = await sql<{ id: string; kind: string; amount_cents: number; note: string }>`
       SELECT id, kind, amount_cents, note FROM budget_transactions
       WHERE user_id = ${userId} AND id LIKE 'magnata-native-%'
@@ -686,7 +686,7 @@ export async function handleNativeMagnata(
     const last = rows[0];
     if (!last) {
       reply = `Não tenho lançamento meu para corrigir aqui, ${treatment}. Nada foi mexido.`;
-    } else if (/\b(desfaz|desfazer|apaga)\b/.test(t)) {
+    } else if (/\b(desfaz|desfaco|desfazer|desfaca|apaga|apago|apagar|apague)\b/.test(t)) {
       await sql`DELETE FROM budget_transactions WHERE id = ${last.id} AND user_id = ${userId}`;
       const summary = await financeSummary(userId, data.month);
       reply = `Desfeito, ${treatment}: apaguei ${last.kind === "income" ? "a entrada" : "a saída"} de ${formatBRL(Number(last.amount_cents))} em ${last.note}. A sobra do mês agora é ${formatBRL(summary.balanceCents)}.`;

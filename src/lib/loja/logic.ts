@@ -196,7 +196,7 @@ function moneyToCents(raw: string): number {
 /** "cadastra produto coca 2l custo 6,50 preço 10 estoque 12 código 789..." */
 export function parseProductCommand(message: string): ProductCommand | null {
   const text = message.toLowerCase();
-  if (!/(cadastra|cadastrar|registra|adiciona).*(produto|item)/.test(text)) return null;
+  if (!/(cadastra|cadastro|cadastrar|cadastre|registra|registro|registrar|registre|adiciona|adiciono|adicionar|adicione|coloca|coloco|colocar|coloque|cria|crio|criar|crie).*(produto|item)/.test(text)) return null;
   const cost = text.match(/custo\s*(?:de\s*)?r?\$?\s*([\d.,]+)/);
   const price = text.match(/pre[çc]o\s*(?:de\s*)?r?\$?\s*([\d.,]+)/);
   if (!cost || !price) return null;

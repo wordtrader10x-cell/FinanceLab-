@@ -762,6 +762,71 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
     assert.equal(canonicalAppName("yotube"), "youtube");
     assert.equal(correctTranscript("abre o yotube"), "abre o YouTube");
   });
+  it("v23: frase exata do print 06:04 cria despertador (ative 07h)", () => {
+    assert.deepEqual(parsePhoneCommand("Ative o despertador para as 07h"),
+      { type: "alarme", hour: 7, minute: 0 });
+    for (const phrase of [
+      "ative o despertador para as 7h",
+      "ativar o alarme para as sete",
+      "ativa o despertador para sete da manhã",
+      "ativo o despertador para as 07:00",
+      "ligue o despertador para as sete",
+      "configure o alarme para as sete e meia",
+      "crie um despertador para as sete",
+      "defina o alarme para as 7 horas",
+      "programe o despertador para as sete",
+      "agende o alarme para as sete da noite",
+      "configuro o despertador para as sete",
+      "me acorde às sete",
+    ]) {
+      assert.equal(parsePhoneCommand(phrase)?.type, "alarme", phrase);
+    }
+    assert.deepEqual(parsePhoneCommand("ative o despertador"), { type: "alarme-sem-hora" });
+    assert.deepEqual(parsePhoneCommand("agende o alarme para as sete da noite"),
+      { type: "alarme", hour: 19, minute: 0 });
+  });
+  it("v23: nenhuma conjugação de ordem cai em sem comando", () => {
+    // Abrir/fechar app e QR
+    assert.deepEqual(parsePhoneCommand("abra o Google"), { type: "abrir-app", app: "google" });
+    assert.deepEqual(parsePhoneCommand("inicie o WhatsApp"), { type: "abrir-app", app: "whatsapp" });
+    assert.deepEqual(parsePhoneCommand("execute o YouTube"), { type: "abrir-app", app: "youtube" });
+    assert.deepEqual(parsePanelCommand("abra o QR Code"), { type: "open-qr" });
+    assert.deepEqual(parsePanelCommand("feche o QR Code"), { type: "close-qr" });
+    assert.deepEqual(parsePanelCommand("fecho a câmera"), { type: "close-qr" });
+    assert.deepEqual(parsePanelCommand("mostre a caderneta"), { type: "show-fiado" });
+    assert.deepEqual(parsePanelCommand("volte ao painel"), { type: "show-panel" });
+    // Lançar / meta / caderneta
+    assert.equal(parseLaunchIntent("lance uma entrada de trezentos")?.kind, "income");
+    assert.equal(parseLaunchIntent("lanço uma saída de cinquenta")?.kind, "expense");
+    assert.equal(parseLaunchIntent("registre uma entrada de trezentos")?.amountCents, 30_000);
+    assert.equal(parseLaunchIntent("anote um gasto de cinquenta")?.kind, "expense");
+    assert.deepEqual(parseGoalCommand("defina a meta para três mil"), { amountCents: 300_000 });
+    assert.deepEqual(parseGoalCommand("configure a meta para três mil"), { amountCents: 300_000 });
+    assert.deepEqual(parseGoalCommand("altero a meta para três mil"), { amountCents: 300_000 });
+    assert.deepEqual(parseGoalCommand("zere a meta"), { amountCents: 0 });
+    assert.equal(parseFiadoCommand("empreste trezentos pro Carlos")?.kind, "emprestimo");
+    assert.equal(parseFiadoCommand("empresto trezentos pro Carlos")?.debtorName, "Carlos");
+    assert.equal(parseFiadoCommand("anote na caderneta o Zé, trezentos reais, fiado")?.debtorName, "Zé");
+    // Menu / tocar / rolar / voltar
+    assert.deepEqual(parsePhoneCommand("abra meu menu de ferramentas"), { type: "menu-apps" });
+    assert.deepEqual(parsePhoneCommand("toque em configurações"), { type: "tocar", target: "configuracoes" });
+    assert.deepEqual(parsePhoneCommand("clique em enviar"), { type: "tocar", target: "enviar" });
+    assert.deepEqual(parsePhoneCommand("role para baixo"), { type: "rolar-baixo" });
+    assert.deepEqual(parsePhoneCommand("desça a tela"), { type: "rolar-baixo" });
+    assert.deepEqual(parsePhoneCommand("volte"), { type: "voltar" });
+    // Correção/confirmação
+    assert.deepEqual(parseLaunchCorrection("corrija, era entrada"), { action: "flip", kind: "income" });
+    assert.deepEqual(parseLaunchCorrection("desfaça esse lançamento"), { action: "undo" });
+    assert.equal(launchDecision("confirme"), "confirm");
+    assert.equal(launchDecision("cancele"), "cancel");
+  });
+  it("v23: ordem não entendida repete o ouvido, pergunta não é ordem", () => {
+    assert.equal(looksLikeUnclearCommand("ative o negócio do despertador aí"), true);
+    assert.equal(looksLikeUnclearCommand("configure o negócio da meta aí"), true);
+    assert.equal(looksLikeUnclearCommand("como eu ligo o despertador?"), false);
+    assert.equal(looksLikeUnclearCommand("quanto sobra esse mês?"), false);
+    assert.match(unclearCommandReply("Ative o despertador", "senhor"), /não entendi a ordem/);
+  });
   it("v19: frase exata do print cria despertador (configurar 06h)", () => {
     assert.deepEqual(parsePhoneCommand("Configurar despertador para as 06h da manhã"),
       { type: "alarme", hour: 6, minute: 0 });

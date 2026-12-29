@@ -290,6 +290,10 @@ public class MagnataOverlayService extends Service {
             @Override public void onAudio(String wavBase64, String source) {
                 MagnataPhoneControl.noteDiagnostic(
                     MagnataOverlayService.this, "mic_source_ok", source);
+                // Escuta funcionou: erro velho não fica no diagnóstico
+                // como se fosse de agora (v23, print 06:04).
+                MagnataPhoneControl.noteDiagnostic(
+                    MagnataOverlayService.this, "last_error", "");
                 silenceCycles = 0;
                 if (callActive) askServerAudio(wavBase64);
             }

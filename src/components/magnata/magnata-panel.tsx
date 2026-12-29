@@ -639,6 +639,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
                   return;
                 }
                 lastListenErrorRef.current = null;
+                window.localStorage.removeItem("magnata-last-listen-error");
                 lowConfidenceRef.current = Boolean(heard.lowConfidence);
                 const transcript = merge(heard.transcript.trim());
                 if (!transcript) {
@@ -1396,16 +1397,25 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       if (reply.brainError) noteDiag({ error: reply.brainError });
       speak(reply.assistantMessage.content, () => startListeningRef.current());
     } catch {
+      // v23: frase com cara de ordem nunca cai na resposta genérica,
+      // nem quando o servidor falha — repete o que ouviu, curto.
+      const failureReply =
+        message && looksLikeUnclearCommand(message)
+          ? unclearCommandReply(message, treatmentRef.current)
+          : `Não consegui responder agora, ${treatmentRef.current}. Nossa conversa está guardada; tente de novo em instantes.`;
+      if (message && looksLikeUnclearCommand(message))
+        noteDiag({ heard: message, command: "ordem não entendida", action: "nada executado", error: "" });
       setMessages((prev) => [
         ...prev,
         {
           id: `err-${Date.now()}`,
           role: "assistant",
-          content: `Não consegui responder agora, ${treatmentRef.current}. Nossa conversa está guardada; tente de novo em instantes.`,
+          content: failureReply,
           attachmentName: null,
           createdAt: new Date().toISOString(),
         },
       ]);
+      speak(failureReply, () => startListeningRef.current());
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -1713,10 +1723,14 @@ function NativePermissions({ treatment }: { treatment: Treatment }) {
     document.addEventListener("visibilitychange", onReturn);
     window.addEventListener("focus", onReturn);
     window.addEventListener("pageshow", onReturn);
+    // v23: diagnóstico reflete o estado atual — reconsulta sozinho
+    // para erro velho não ficar parecendo erro de agora.
+    const timer = window.setInterval(refresh, 4000);
     return () => {
       document.removeEventListener("visibilitychange", onReturn);
       window.removeEventListener("focus", onReturn);
       window.removeEventListener("pageshow", onReturn);
+      window.clearInterval(timer);
     };
   }, [refresh]);
   if (!status) return null;
