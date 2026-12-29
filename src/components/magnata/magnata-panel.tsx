@@ -581,6 +581,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
             setListening(false);
             window.clearTimeout(watchdogRef.current);
             lastListenErrorRef.current = event.error ?? "desconhecido";
+            window.localStorage.setItem("magnata-last-listen-error", lastListenErrorRef.current);
             if (event.error === "not-allowed" || event.error === "service-not-allowed") {
               micDeniedRef.current = true;
             }
@@ -1512,6 +1513,11 @@ function NativePermissions({ treatment }: { treatment: Treatment }) {
           </Button>
         </div>
       ) : null}
+      <p className="text-[11px] text-muted">
+        Diagnóstico: microfone {status.microphone ? "aceito" : "não aceito"} · uso agora{" "}
+        {status.microphoneUseAllowed ? "permitido" : "negado"} · último erro de escuta{" "}
+        {window.localStorage.getItem("magnata-last-listen-error") ?? "nenhum"}
+      </p>
       {note ? <p className="text-xs text-muted" aria-live="polite">{note}</p> : null}
     </div>
   );

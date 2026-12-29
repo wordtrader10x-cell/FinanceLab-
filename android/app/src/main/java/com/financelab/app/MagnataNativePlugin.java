@@ -2,6 +2,8 @@ package com.financelab.app;
 
 import android.Manifest;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.AppOpsManager;
+import android.os.Process;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -108,6 +110,16 @@ public class MagnataNativePlugin extends Plugin {
             || accessibilityEnabled(context));
         result.put("notificationAccess", notificationAccessEnabled(context));
         result.put("microphone", granted(Manifest.permission.RECORD_AUDIO));
+        // Diagnóstico real: permissão concedida mas uso negado pelo
+        // sistema (microfone "só durante o uso" em segundo plano).
+        boolean micUseAllowed = false;
+        try {
+            AppOpsManager ops = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
+            micUseAllowed = ops != null && ops.checkOpNoThrow(
+                AppOpsManager.OPSTR_RECORD_AUDIO, Process.myUid(), context.getPackageName())
+                == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception ignored) {}
+        result.put("microphoneUseAllowed", micUseAllowed);
         result.put("notifications", Build.VERSION.SDK_INT < 33
             || granted(Manifest.permission.POST_NOTIFICATIONS));
         result.put("camera", granted(Manifest.permission.CAMERA));

@@ -16,6 +16,7 @@ export type MagnataNativeStatus = {
   accessibility: boolean;
   notificationAccess: boolean;
   microphone: boolean;
+  microphoneUseAllowed?: boolean;
   notifications: boolean;
   camera: boolean;
 };
