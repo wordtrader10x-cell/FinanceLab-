@@ -141,15 +141,19 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   const [heard, setHeard] = useState("");
   // Diagnóstico visível (v16): última transcrição, comando entendido,
   // ação executada e erro exato — para o teste voltar com evidência.
-  const [diag, setDiag] = useState<{ heard: string; command: string; action: string; error: string }>({
+  const [diag, setDiag] = useState<{
+    heard: string; command: string; action: string; error: string; source: string;
+  }>({
     heard: "",
     command: "",
     action: "aguardando",
     error: "",
+    source: "",
   });
   const noteDiag = useCallback(
-    (partial: Partial<{ heard: string; command: string; action: string; error: string }>) =>
-      setDiag((prev) => ({ ...prev, ...partial })),
+    (partial: Partial<{
+      heard: string; command: string; action: string; error: string; source: string;
+    }>) => setDiag((prev) => ({ ...prev, ...partial })),
     [],
   );
   // Escuta duvidosa aguardando "sim" para executar a ordem ouvida.
@@ -591,6 +595,12 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
       nativeListenerRef.current = true;
       void magnataNative
         .addListener("magnataSpeech", (event) => {
+          if (event.source) {
+            // Fonte de microfone em uso (v21): se uma rota vinha
+            // muda, o diagnóstico mostra qual funcionou.
+            window.localStorage.setItem("magnata-mic-source", event.source);
+            noteDiag({ source: event.source });
+          }
           if (event.type === "start") {
             micDeniedRef.current = false;
             recognitionActiveRef.current = true;
@@ -1056,7 +1066,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
   async function send(raw?: string) {
     let message = correctTranscript((raw ?? input).trim());
     if ((!message && !attachment) || busyRef.current) return;
-    setDiag({ heard: message, command: "processando…", action: "aguardando", error: "" });
+    setDiag((prev) => ({ heard: message, command: "processando…", action: "aguardando", error: "", source: prev.source }));
     // Confirmação de escuta duvidosa (v16): "sim" executa a ordem
     // ouvida; "não" não executa nada. Ordem nova substitui a pendente.
     if (pendingConfirmRef.current && !attachment) {
@@ -1662,6 +1672,7 @@ export function MagnataPanel({ month, screen, incomeCents, expenseCents, balance
           <p className="text-[11px] text-muted" aria-live="polite">
             Diagnóstico: ouvi “{diag.heard || "—"}” · comando {diag.command || "—"} · ação{" "}
             {diag.action || "—"} · erro {diag.error || "nenhum"}
+            {diag.source ? <> · microfone {diag.source}</> : null}
           </p>
         ) : null}
 
@@ -1777,6 +1788,7 @@ function NativePermissions({ treatment }: { treatment: Treatment }) {
         {status.lastCommand ? <> · comando {status.lastCommand}</> : null}
         {status.lastAction ? <> · ação {status.lastAction}</> : null}
         {status.lastError ? <> · erro {status.lastError}</> : null}
+        {status.micSource ? <> · fonte do microfone {status.micSource}</> : null}
       </p>
       {note ? <p className="text-xs text-muted" aria-live="polite">{note}</p> : null}
     </div>

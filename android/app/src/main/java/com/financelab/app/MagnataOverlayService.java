@@ -81,7 +81,7 @@ public class MagnataOverlayService extends Service {
     private String cookie;
     private boolean callActive = false;
     private boolean speaking = false;
-    private final MagnataRecorder recorder = new MagnataRecorder("voando");
+    private final MagnataRecorder recorder = new MagnataRecorder("voando", this);
     private TextToSpeech tts;
     private MediaPlayer player;
     private int silenceCycles = 0;
@@ -287,11 +287,13 @@ public class MagnataOverlayService extends Service {
         // Grava no app, servidor transcreve (SpeechRecognizer do
         // A06 devolvia erro 9 com microfone aceito, 29/12/2026).
         recorder.start(new MagnataRecorder.Callback() {
-            @Override public void onAudio(String wavBase64) {
+            @Override public void onAudio(String wavBase64, String source) {
+                MagnataPhoneControl.noteDiagnostic(
+                    MagnataOverlayService.this, "mic_source_ok", source);
                 silenceCycles = 0;
                 if (callActive) askServerAudio(wavBase64);
             }
-            @Override public void onSilence() {
+            @Override public void onSilence(String source) {
                 if (!callActive || speaking) return;
                 // v19 (Paulo: "responde por uns instantes e para"):
                 // silêncio NÃO encerra a conversa. Segue ouvindo até
@@ -299,7 +301,11 @@ public class MagnataOverlayService extends Service {
                 silenceCycles++;
                 main.postDelayed(() -> listen(), 400);
             }
-            @Override public void onError(String code) {
+            @Override public void onError(String code, String source) {
+                if (source != null && !source.isEmpty()) {
+                    MagnataPhoneControl.noteDiagnostic(
+                        MagnataOverlayService.this, "last_mic_sources", source);
+                }
                 // Erro transitório de escuta também não derruba a
                 // conversa: registra o erro exato e tenta de novo.
                 MagnataPhoneControl.noteDiagnostic(

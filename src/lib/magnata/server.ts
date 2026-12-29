@@ -290,14 +290,18 @@ async function askBrain(params: {
   const apiKey = process.env.MAGNATA_API_KEY?.trim();
   if (!apiKey) return null;
   const { history, message, summary, treatment, attachmentDataUrl, screen, loja } = params;
-  // Visão (v19, print do Paulo: "Descreva a imagem" -> não leu): o
-  // modelo estava com nome que não existe na Groq (qwen3.8-27b).
-  // Atual documentado: qwen/qwen3.6-27b; reserva Llama 4 Scout.
-  // Se um falhar, tenta o outro antes de dizer que não leu.
+  // Visão (v21, conferido no changelog da Groq em 29/12/2026):
+  // qwen/qwen3.6-27b foi DESLIGADO em 14/09/2026 e o sucessor é
+  // qwen/qwen3.8-27b; llama-4-scout foi desligado em 17/07/2026.
+  // A "correção" do v19 trocou para os dois mortos e a imagem
+  // parou de ler. Principal é o 3.8; se a env apontar para um
+  // modelo morto, o 3.8 entra como reserva na mesma tentativa.
   const models = attachmentDataUrl
     ? [
-        process.env.MAGNATA_VISION_MODEL?.trim() || "qwen/qwen3.6-27b",
-        "meta-llama/llama-4-scout-17b-16e-instruct",
+        ...new Set([
+          process.env.MAGNATA_VISION_MODEL?.trim() || "qwen/qwen3.8-27b",
+          "qwen/qwen3.8-27b",
+        ]),
       ]
     : [process.env.MAGNATA_MODEL?.trim() || "openai/gpt-oss-120b"];
 
@@ -897,7 +901,8 @@ export async function transcribeMagnataAudio(
         "Ordens frequentes: lança uma entrada de trezentos, lança uma saída de cinquenta reais, " +
         "altera a meta para três mil, quanto sobra, abre o QR Code, código de barras, " +
         "Pix, fiado, caderneta, estoque, sobra, senhor, madame, despertador, alarme, " +
-        "menu de ferramentas, WhatsApp, Instagram, YouTube, voltar, tocar, rolar. " +
+        "menu de ferramentas, WhatsApp, Instagram, YouTube, Google, Chrome, TikTok, " +
+        "Facebook, Shopee, Mercado Livre, Play Store, voltar, tocar, rolar. " +
         "Valores por extenso: cem, duzentos, trezentos, quinhentos, mil, mil e duzentos, " +
         "três mil reais e cinquenta centavos.",
     );

@@ -60,6 +60,7 @@ import {
   phoneScreenAnswer,
   parseFiadoCommand,
   parsePhoneCommand,
+  canonicalAppName,
   phoneCommandCode,
   parseAlarmTime,
   parseAlarmAnswer,
@@ -750,6 +751,16 @@ describe("MAGNATA v16 — frases exatas do Paulo executam sem cérebro", () => {
       { type: "alarme", hour: 7, minute: 0 });
     assert.deepEqual(parsePhoneCommand("abre o Google"), { type: "abrir-app", app: "google" });
     assert.deepEqual(parsePhoneCommand("abre a Play Store"), { type: "abrir-app", app: "play store" });
+  });
+  it("v21: grafia errada de app conhecido abre o app certo (yotube)", () => {
+    assert.deepEqual(parsePhoneCommand("abre o yotube"), { type: "abrir-app", app: "youtube" });
+    assert.deepEqual(parsePhoneCommand("abro o iutube"), { type: "abrir-app", app: "youtube" });
+    assert.deepEqual(parsePhoneCommand("abre o uatizapi"), { type: "abrir-app", app: "whatsapp" });
+    assert.deepEqual(parsePhoneCommand("abre o gugou"), { type: "abrir-app", app: "google" });
+    assert.deepEqual(parsePhoneCommand("abre o instagran"), { type: "abrir-app", app: "instagram" });
+    assert.deepEqual(parsePhoneCommand("abre o tique toque"), { type: "abrir-app", app: "tiktok" });
+    assert.equal(canonicalAppName("yotube"), "youtube");
+    assert.equal(correctTranscript("abre o yotube"), "abre o YouTube");
   });
   it("v19: frase exata do print cria despertador (configurar 06h)", () => {
     assert.deepEqual(parsePhoneCommand("Configurar despertador para as 06h da manhã"),

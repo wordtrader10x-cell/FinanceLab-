@@ -126,19 +126,28 @@ final class MagnataPhoneControl {
         // (v18: "abre o Google" abriu a Play Store porque "google"
         // não estava no mapa e a busca por nome pegou o primeiro
         // rótulo parcial, "Google Play Store").
-        if (a.contains("play store") || a.contains("loja de aplicativos")
+        if (a.contains("play store") || a.contains("plei istore")
+                || a.contains("loja de aplicativos")
                 || a.equals("play")) return "com.android.vending";
-        if (a.equals("google") || a.contains("busca do google")
-                || a.contains("google busca"))
+        if (a.equals("google") || a.equals("gugou") || a.equals("gugo")
+                || a.contains("busca do google") || a.contains("google busca"))
             return "com.google.android.googlequicksearchbox";
-        if (a.contains("whatsapp") || a.contains("whats")) return "com.whatsapp";
-        if (a.contains("instagram")) return "com.instagram.android";
-        if (a.contains("youtube")) return "com.google.android.youtube";
-        if (a.contains("chrome") || a.contains("navegador")) return "com.android.chrome";
+        // Grafia como a transcrição ouve (v21, print do Paulo:
+        // "abrir-app:yotube" -> "não achei"): apelido fonético de
+        // app conhecido abre pelo pacote, nunca "não achei".
+        if (a.contains("whatsapp") || a.contains("whats") || a.contains("uatizap")
+                || a.equals("zap")) return "com.whatsapp";
+        if (a.contains("instagram") || a.contains("instagran") || a.equals("insta"))
+            return "com.instagram.android";
+        if (a.contains("youtube") || a.contains("yotube") || a.contains("iutube")
+                || a.contains("you tube") || a.contains("iu tube"))
+            return "com.google.android.youtube";
+        if (a.contains("chrome") || a.contains("crome") || a.contains("navegador"))
+            return "com.android.chrome";
         if (a.contains("configura")) return "com.android.settings";
-        if (a.contains("facebook")) return "com.facebook.katana";
-        if (a.contains("tiktok")) return "com.zhiliaoapp.musically";
-        if (a.contains("gmail") || a.contains("e-mail") || a.contains("email"))
+        if (a.contains("facebook") || a.contains("feicebuque") || a.contains("facebuque")) return "com.facebook.katana";
+        if (a.contains("tiktok") || a.contains("tique toque") || a.contains("tic toc") || a.contains("tictoc")) return "com.zhiliaoapp.musically";
+        if (a.contains("gmail") || a.contains("gimeio") || a.contains("gimeil") || a.contains("e-mail") || a.contains("email"))
             return "com.google.android.gm";
         if (a.contains("financelab")) return context.getPackageName();
         if (a.contains("relogio") || a.contains("relógio"))
@@ -146,8 +155,8 @@ final class MagnataPhoneControl {
         if (a.contains("galeria") || a.contains("fotos")) return "com.sec.android.gallery3d";
         if (a.contains("telefone")) return "com.samsung.android.dialer";
         if (a.contains("mensagens")) return "com.samsung.android.messaging";
-        if (a.contains("shopee")) return "com.shopee.br";
-        if (a.contains("mercado livre")) return "com.mercadolibre";
+        if (a.contains("shopee") || a.contains("xopi") || a.contains("shopi")) return "com.shopee.br";
+        if (a.contains("mercado livre") || a.contains("mercadolivre")) return "com.mercadolibre";
         if (a.contains("hotmart")) return "com.hotmart.sparkle";
         return null;
     }
@@ -191,7 +200,7 @@ final class MagnataPhoneControl {
             }
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             context.startActivity(intent);
-            return new Result(true, "Abrindo " + app + ", senhor.", "");
+            return new Result(true, "Abrindo " + displayName(app) + ", senhor.", "");
         } catch (Exception e) {
             String reason = "o Android recusou abrir \"" + app + "\" ("
                 + e.getClass().getSimpleName() + ")";
@@ -231,8 +240,55 @@ final class MagnataPhoneControl {
                 return pm.getLaunchIntentForPackage(
                     partial.activityInfo.applicationInfo.packageName);
             }
+            // Tolerante a grafia errada (v21): rótulo a até 2 letras
+            // de distância do pedido, o mais próximo vence. Play
+            // Store continua fora, salvo se pedida.
+            ResolveInfo closest = null;
+            int closestDistance = 3;
+            for (ResolveInfo info : apps) {
+                ApplicationInfo appInfo = info.activityInfo.applicationInfo;
+                if ("com.android.vending".equals(appInfo.packageName)
+                        && !wanted.contains("play")) continue;
+                String label = normalizeLabel(String.valueOf(pm.getApplicationLabel(appInfo)));
+                int distance = editDistance(wanted, label);
+                if (distance < closestDistance) {
+                    closestDistance = distance;
+                    closest = info;
+                }
+            }
+            if (closest != null) {
+                return pm.getLaunchIntentForPackage(
+                    closest.activityInfo.applicationInfo.packageName);
+            }
         } catch (Exception ignored) {}
         return null;
+    }
+
+    /** Nome falado na confirmação: "yotube" vira "YouTube". */
+    private static String displayName(String app) {
+        String a = app.toLowerCase(Locale.ROOT);
+        if (a.contains("yotube") || a.contains("iutube") || a.contains("youtube")
+                || a.contains("you tube")) return "YouTube";
+        if (a.contains("uatizap") || a.contains("whatsapp")) return "WhatsApp";
+        if (a.equals("gugou") || a.equals("gugo")) return "Google";
+        if (a.contains("instagran") || a.equals("insta")) return "Instagram";
+        if (a.contains("tique toque") || a.contains("tictoc")) return "TikTok";
+        return app;
+    }
+
+    private static int editDistance(String a, String b) {
+        int[] prev = new int[b.length() + 1];
+        int[] curr = new int[b.length() + 1];
+        for (int j = 0; j <= b.length(); j++) prev[j] = j;
+        for (int i = 1; i <= a.length(); i++) {
+            curr[0] = i;
+            for (int j = 1; j <= b.length(); j++) {
+                int cost = a.charAt(i - 1) == b.charAt(j - 1) ? 0 : 1;
+                curr[j] = Math.min(Math.min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            int[] swap = prev; prev = curr; curr = swap;
+        }
+        return prev[b.length()];
     }
 
     private static String normalizeLabel(String text) {

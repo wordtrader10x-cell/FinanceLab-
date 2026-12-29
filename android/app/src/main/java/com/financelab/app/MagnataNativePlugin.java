@@ -51,7 +51,12 @@ import java.util.List;
 public class MagnataNativePlugin extends Plugin {
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final MagnataRecorder recorder = new MagnataRecorder("painel");
+    private MagnataRecorder recorder;
+
+    private MagnataRecorder recorder() {
+        if (recorder == null) recorder = new MagnataRecorder("painel", getContext());
+        return recorder;
+    }
     private TextToSpeech tts;
     private boolean ttsReady = false;
 
@@ -131,6 +136,7 @@ public class MagnataNativePlugin extends Plugin {
         result.put("lastCommand", prefs.getString("last_command", ""));
         result.put("lastAction", prefs.getString("last_action", ""));
         result.put("lastError", prefs.getString("last_error", ""));
+        result.put("micSource", prefs.getString("mic_source_ok", ""));
         call.resolve(result);
     }
 
@@ -264,25 +270,33 @@ public class MagnataNativePlugin extends Plugin {
     // quem grava aqui é o painel; o voando só grava fora do app.
 
     private void emitSpeech(String type, String transcript, String error, String audioBase64) {
+        emitSpeech(type, transcript, error, audioBase64, null);
+    }
+
+    private void emitSpeech(String type, String transcript, String error,
+            String audioBase64, String source) {
         JSObject event = new JSObject();
         event.put("type", type);
         if (transcript != null) event.put("transcript", transcript);
         if (error != null) event.put("error", error);
         if (audioBase64 != null) event.put("audioBase64", audioBase64);
+        // Fonte de microfone em uso (v21): diagnóstico mostra qual
+        // rota funcionou quando outra vinha muda.
+        if (source != null && !source.isEmpty()) event.put("source", source);
         notifyListeners("magnataSpeech", event);
     }
 
     private void beginRecording() {
         emitSpeech("start", null, null, null);
-        recorder.start(new MagnataRecorder.Callback() {
-            @Override public void onAudio(String wavBase64) {
-                main.post(() -> emitSpeech("audio", null, null, wavBase64));
+        recorder().start(new MagnataRecorder.Callback() {
+            @Override public void onAudio(String wavBase64, String source) {
+                main.post(() -> emitSpeech("audio", null, null, wavBase64, source));
             }
-            @Override public void onSilence() {
-                main.post(() -> emitSpeech("end", null, null, null));
+            @Override public void onSilence(String source) {
+                main.post(() -> emitSpeech("end", null, null, null, source));
             }
-            @Override public void onError(String code) {
-                main.post(() -> emitSpeech("error", null, code, null));
+            @Override public void onError(String code, String source) {
+                main.post(() -> emitSpeech("error", null, code, null, source));
             }
         });
     }
@@ -290,10 +304,10 @@ public class MagnataNativePlugin extends Plugin {
     @PluginMethod
     public void startListening(PluginCall call) {
         main.post(() -> {
-            if (recorder.isRecording()) {
+            if (recorder().isRecording()) {
                 // Reinício limpo: resolver calado com uma gravação
                 // velha/presa deixava o painel "ouvindo" sem ouvir.
-                recorder.cancel();
+                recorder().cancel();
             }
             if (!granted(Manifest.permission.RECORD_AUDIO)) {
                 // Diálogo do Android na hora, sem mandar caçar linha
@@ -318,7 +332,7 @@ public class MagnataNativePlugin extends Plugin {
 
     @PluginMethod
     public void stopListening(PluginCall call) {
-        recorder.cancel();
+        recorder().cancel();
         call.resolve();
     }
 
@@ -356,7 +370,7 @@ public class MagnataNativePlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        recorder.cancel();
+        recorder().cancel();
         if (tts != null) {
             try { tts.stop(); tts.shutdown(); } catch (Exception ignored) {}
             tts = null;

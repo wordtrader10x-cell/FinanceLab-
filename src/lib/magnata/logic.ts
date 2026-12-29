@@ -44,7 +44,20 @@ export function correctTranscript(text: string): string {
     )
     .replace(/\b(em\s*trada|intrada)\b/gi, "entrada")
     .replace(/\b(despertado|despertadorr)\b/gi, "despertador")
-    .replace(/\b(uatizapi|uatizape|whats\s*app|zap)\b/gi, "WhatsApp")
+    .replace(/\b(uatizapi|uatizape|uatizap|whats\s*app|zap)\b/gi, "WhatsApp")
+    // Nome de app como o Whisper ouve em pt-BR (v21, print do Paulo:
+    // "abrir-app:yotube" -> "não achei o aplicativo yotube"). Grafia
+    // errada de app conhecido nunca pode virar "não achei".
+    .replace(/\b(yotube|iutube|iu\s*tube|you\s*tube|youtubi|iutubi)\b/gi, "YouTube")
+    .replace(/\b(gugou|gugo|gugle|googlee)\b/gi, "Google")
+    .replace(/\b(instagr[aã]n|instagran|insta)\b/gi, "Instagram")
+    .replace(/\b(tique\s*toque|tic\s*toc|tictoc)\b/gi, "TikTok")
+    .replace(/\b(crome|cromi|google\s*crome)\b/gi, "Chrome")
+    .replace(/\b(feicebuque|facebuque|feisbuk)\b/gi, "Facebook")
+    .replace(/\b(xopi|shopi|shope)\b/gi, "Shopee")
+    .replace(/\b(mercado\s*livri|mercadolivre)\b/gi, "Mercado Livre")
+    .replace(/\b(gimeio|gimeil|ge\s*mail)\b/gi, "Gmail")
+    .replace(/\b(plei\s*istore|play\s*istore|pleistore)\b/gi, "Play Store")
     .replace(/\bmenu de ferramenta\b/gi, "menu de ferramentas")
     .replace(/\bmagnata\b/gi, "MAGNATA")
     .replace(/\s+/g, " ")
@@ -171,6 +184,34 @@ export function parseAlarmAnswer(text: string): { hour: number; minute: number }
   return parseAlarmTime(t);
 }
 
+/**
+ * Nome canônico do app pedido (v21): a transcrição chega com grafia
+ * errada ("yotube") e o nativo procura pelo nome; aqui vira o nome
+ * certo antes de virar comando. App desconhecido passa como veio
+ * (o nativo procura pelo nome visível, tolerante).
+ */
+const APP_ALIASES: Record<string, string> = {
+  yotube: "youtube", iutube: "youtube", "iu tube": "youtube",
+  "you tube": "youtube", youtubi: "youtube", iutubi: "youtube",
+  uatizapi: "whatsapp", uatizape: "whatsapp", uatizap: "whatsapp",
+  zap: "whatsapp", whats: "whatsapp",
+  gugou: "google", gugo: "google", gugle: "google",
+  instagran: "instagram", insta: "instagram",
+  "tique toque": "tiktok", "tic toc": "tiktok", tictoc: "tiktok",
+  crome: "chrome", cromi: "chrome",
+  feicebuque: "facebook", facebuque: "facebook", feisbuk: "facebook",
+  xopi: "shopee", shopi: "shopee",
+  mercadolivre: "mercado livre", "mercado livri": "mercado livre",
+  gimeio: "gmail", gimeil: "gmail",
+  "plei istore": "play store", pleistore: "play store",
+  "loja de aplicativos": "play store",
+};
+
+export function canonicalAppName(app: string): string {
+  const t = normalize(app).replace(/\s+/g, " ").trim();
+  return APP_ALIASES[t] ?? t;
+}
+
 export function parsePhoneCommand(text: string): PhoneCommand | null {
   const t = normalize(correctTranscript(text)).replace(/[.!?]+$/g, "").trim();
   if (/^(o que|qual|como|por ?que|quando|onde|quem)\b/.test(t)) return null;
@@ -200,7 +241,9 @@ export function parsePhoneCommand(text: string): PhoneCommand | null {
     return { type: "voltar" };
   const open = t.match(/\b(?:abre|abro|abrir|abra|inicia|inicio|iniciar|liga|ligo|ligar)(?:\s+o|\s+a|\s+os|\s+as|\s+meu|\s+minha|\s+meus|\s+minhas)?\s+(.+)$/);
   if (open) {
-    const app = open[1].replace(/\s+(por favor|pra mim|para mim|ai)$/g, "").trim();
+    const app = canonicalAppName(
+      open[1].replace(/\s+(por favor|pra mim|para mim|ai)$/g, "").trim(),
+    );
     // Coisa do painel (QR, loja, caderneta) é comando de painel, não do celular.
     if (app && !/\b(qr|codigo de barras|camera|scanner|loja|estoque|caderneta|fiado|painel|orcamento|novo lancamento|formulario)\b/.test(app))
       return { type: "abrir-app", app };
@@ -259,7 +302,7 @@ export function looksLikeUnclearCommand(text: string): boolean {
   const orderVerb =
     /\b(lanca|lancar|registra|anota|grava|coloca|abre|abro|abrir|abra|liga|ligo|ligar|altera|muda|executa|manda|faz|toca|clica|rola|volta|mostra|inicia|inicio|configura|configurar|cria|criar|define|definir|programa|programar|agenda|agendar|ativa|ativar)\b/.test(t);
   const commandThing =
-    /\b(entrada|saida|lancamento|meta|qr|camera|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|chrome|google|configuracoes|loja|estoque|painel|reais|centavos)\b/.test(t);
+    /\b(entrada|saida|lancamento|meta|qr|camera|fiado|caderneta|despertador|alarme|menu|ferramentas|whatsapp|instagram|youtube|yotube|iutube|chrome|google|gugou|configuracoes|loja|estoque|painel|reais|centavos)\b/.test(t);
   return orderVerb && commandThing;
 }
 

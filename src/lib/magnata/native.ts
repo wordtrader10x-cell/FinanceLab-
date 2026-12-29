@@ -24,6 +24,8 @@ export type MagnataNativeStatus = {
   lastCommand?: string;
   lastAction?: string;
   lastError?: string;
+  /** Fonte de microfone que funcionou neste aparelho (v21). */
+  micSource?: string;
 };
 
 export type MagnataSpeechEvent = {
@@ -33,6 +35,8 @@ export type MagnataSpeechEvent = {
   error?: string;
   /** Fala gravada no app (WAV base64) para o servidor transcrever. */
   audioBase64?: string;
+  /** Fonte de microfone usada nesta escuta (v21). */
+  source?: string;
 };
 
 type MagnataNativePlugin = {
